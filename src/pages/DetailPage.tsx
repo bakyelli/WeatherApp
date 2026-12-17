@@ -97,7 +97,7 @@ interface CityDetailProps {
  * scroll pane (warning banner, Hourly, 10-Day, map preview, bento grid, footer).
  */
 export const CityDetail = memo(function CityDetail({ location, entry, preview = false, active = true }: CityDetailProps) {
-  const { settings, nowMs, forecastMode, setForecastMode, openSheet, openMap, refresh } = useApp();
+  const { settings, nowMs, forecastMode, setForecastMode, openSheet, openMap, refresh, pwa } = useApp();
   const units = settings.units;
   const forecast = entry?.forecast ?? null;
   const theme = useMemo(() => getSkyTheme(forecast, nowMs), [forecast, nowMs]);
@@ -475,6 +475,23 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
                     forecast.attributionText
                   )}
                 </p>
+              )}
+              {!preview && (
+                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-[12px] text-white/45 tabular-nums">
+                  <span>
+                    {pwa.versionLabel}
+                    {pwa.versionStatus === 'latest' && !pwa.updateAvailable ? ' · Latest' : ''}
+                  </span>
+                  {pwa.updateAvailable && (
+                    <button
+                      type="button"
+                      onClick={pwa.applyUpdate}
+                      className="rounded-full bg-emerald-500/30 px-2.5 py-0.5 text-[12px] font-medium text-emerald-100 active:bg-emerald-500/45"
+                    >
+                      Update available
+                    </button>
+                  )}
+                </div>
               )}
             </footer>
           )}

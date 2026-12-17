@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import { Bell, Check, Layers, MessageSquareWarning, Pencil } from 'lucide-react';
+import { Bell, Check, Layers, MessageSquareWarning, Pencil, RotateCw } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import { PROVIDER_CATALOG } from '../services/weather';
 
@@ -79,7 +79,7 @@ function Divider() {
  * scale-in from the top-right corner, transparent scrim dismisses, Back closes (priority 50).
  */
 export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
-  const { settings, updateSettings, setEditMode, openSheet } = useApp();
+  const { settings, updateSettings, setEditMode, openSheet, pwa } = useApp();
   const menuRef = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(false);
 
@@ -207,6 +207,18 @@ export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
             icon={<MessageSquareWarning size={22} strokeWidth={1.8} />}
             label="Report an Issue"
             onSelect={run(() => openSheet({ kind: 'report' }))}
+          />
+          <MenuItem
+            icon={<RotateCw size={20} strokeWidth={1.8} />}
+            label={pwa.updateAvailable ? 'Update App' : 'Force Refresh'}
+            subtitle={
+              pwa.updateAvailable
+                ? `New version ready · v${pwa.appVersion}`
+                : pwa.versionStatus === 'latest'
+                  ? `v${pwa.appVersion} · Latest`
+                  : pwa.versionLabel
+            }
+            onSelect={run(() => (pwa.updateAvailable ? pwa.applyUpdate() : pwa.forceRefresh()))}
           />
         </div>
       </div>

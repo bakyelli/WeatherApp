@@ -26,3 +26,75 @@ export function shouldReloadForChunkError(lastReloadRaw: string | null, nowMs: n
   const last = Number(lastReloadRaw);
   return !Number.isFinite(last) || last <= 0 || nowMs - last > CHUNK_RELOAD_MIN_GAP_MS || last > nowMs;
 }
+
+export interface VersionManifest {
+  version: string;
+  buildId: string;
+  buildTime: string;
+}
+
+export function parseVersionManifest(raw: unknown): VersionManifest | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.version !== 'string' || !r.version.trim()) return null;
+  if (typeof r.buildId !== 'string' || !r.buildId.trim()) return null;
+  if (typeof r.buildTime !== 'string' || !r.buildTime.trim()) return null;
+  return {
+    version: r.version.trim(),
+    buildId: r.buildId.trim(),
+    buildTime: r.buildTime.trim(),
+  };
+}
+
+/** True when the deployed `/version.json` reports a different build than this running bundle. */
+export function isRemoteNewer(localBuildId: string, remote: VersionManifest | null): boolean {
+  if (!localBuildId || !remote) return false;
+  return remote.buildId !== localBuildId;
+}
+
+export function formatBuildTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return 'Current build';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(new Date(ms));
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ');
+  }
+}
+
+export function formatVersionLabel(version: string, buildTime: string): string {
+  const v = version ? `v${version.replace(/^v/i, '')}` : 'v1.0.0';
+  const time = formatBuildTime(buildTime);
+  return time === 'Current build' ? v : `${v} · ${time}`;
+}
+
+const REFRESH_PARAM = '_refresh';
+
+/** Appends a cache-busting query param for hard reload after SW/cache eviction. */
+export function buildForceRefreshUrl(href: string, nowMs: number): string {
+  try {
+    const u = new URL(href);
+    u.searchParams.set(REFRESH_PARAM, String(nowMs));
+    return u.toString();
+  } catch {
+    return `/?${REFRESH_PARAM}=${nowMs}`;
+  }
+}
+
+/** Returns a cleaned relative URL if `_refresh` is present, otherwise null. */
+export function stripRefreshParam(href: string): string | null {
+  try {
+    const u = new URL(href);
+    if (!u.searchParams.has(REFRESH_PARAM)) return null;
+    u.searchParams.delete(REFRESH_PARAM);
+    return `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    return null;
+  }
+}

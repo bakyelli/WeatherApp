@@ -1,8 +1,18 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { CHUNK_RELOAD_KEY, shouldReloadForChunkError } from './lib/pwaPolicy';
+import { CHUNK_RELOAD_KEY, shouldReloadForChunkError, stripRefreshParam } from './lib/pwaPolicy';
 import './index.css';
+
+// Clean up any one-shot `_refresh` cache-buster query param after a force refresh.
+const cleanUrl = stripRefreshParam(window.location.href);
+if (cleanUrl !== null) {
+  try {
+    window.history.replaceState(window.history.state, '', cleanUrl);
+  } catch {
+    /* ignore */
+  }
+}
 
 // A tab still running the previous build can request lazy chunks that the new deploy deleted
 // (Vite dispatches `vite:preloadError` for failed dynamic imports). Reload once onto the new build.

@@ -12,7 +12,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useForecasts } from '../hooks/useForecasts';
 import { useUserLocation } from '../hooks/useUserLocation';
 import { useIsTablet, useIsWide } from '../hooks/useMediaQuery';
-import { usePwaUpdate } from '../hooks/usePwaUpdate';
+import { usePwaUpdate, type VersionStatus } from '../hooks/usePwaUpdate';
 import { useBackHandler } from '../utils/backNavigation';
 import { isFirebaseConfigured } from '../lib/firebase';
 import * as storage from '../services/storage';
@@ -40,9 +40,15 @@ export interface ToastState {
 
 export interface PwaControls {
   updateAvailable: boolean;
+  appVersion: string;
+  buildId: string;
   buildLabel: string;
+  versionLabel: string;
+  versionStatus: VersionStatus;
+  latestVersionLabel: string | null;
   checkForUpdate(): Promise<void>;
   applyUpdate(): void;
+  forceRefresh(): void;
   reload(): void;
   /** Extra: true while a manual check is in flight. */
   checking: boolean;
@@ -548,10 +554,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pwa = useMemo<PwaControls>(
     () => ({
       updateAvailable: pwaState.updateAvailable,
+      appVersion: pwaState.appVersion,
+      buildId: pwaState.buildId,
       buildLabel: pwaState.buildLabel,
+      versionLabel: pwaState.versionLabel,
+      versionStatus: pwaState.versionStatus,
+      latestVersionLabel: pwaState.latestVersionLabel,
       checkForUpdate: pwaState.checkForUpdate,
       applyUpdate: () => {
         void pwaState.applyUpdate();
+      },
+      forceRefresh: () => {
+        void pwaState.forceRefresh();
       },
       reload: pwaState.reloadApp,
       checking: pwaState.checking,

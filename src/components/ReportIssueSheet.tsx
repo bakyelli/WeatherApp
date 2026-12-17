@@ -82,7 +82,10 @@ export function ReportIssueSheet() {
     return {
       report: { category: category ?? 'Unspecified', note: note.trim().slice(0, 1000), createdAt: new Date().toISOString() },
       app: {
+        version: pwa.appVersion,
+        buildId: pwa.buildId,
         build: pwa.buildLabel,
+        versionStatus: pwa.versionStatus,
         mode: isCloudMode ? 'cloud' : 'local-preview',
         updateAvailable: pwa.updateAvailable,
         view: app.view,
@@ -227,9 +230,33 @@ export function ReportIssueSheet() {
 
       <Section title="App & Updates">
         <Row className="flex items-center justify-between gap-3">
-          <span className="text-[15px] text-white/75">Build</span>
-          <span className="truncate text-[15px] text-white tabular-nums">{pwa.buildLabel}</span>
+          <span className="text-[15px] text-white/75">Version</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[15px] font-medium text-white tabular-nums">v{pwa.appVersion}</span>
+            {pwa.updateAvailable ? (
+              <span className="shrink-0 rounded-full bg-emerald-500/25 px-2 py-0.5 text-[12px] font-medium text-emerald-200">
+                Update available
+              </span>
+            ) : pwa.versionStatus === 'latest' ? (
+              <span className="shrink-0 rounded-full bg-white/12 px-2 py-0.5 text-[12px] font-medium text-white/80">
+                Latest
+              </span>
+            ) : null}
+          </span>
         </Row>
+        <Row className="flex items-center justify-between gap-3">
+          <span className="text-[15px] text-white/75">Build</span>
+          <span className="truncate text-[14px] text-white/85 tabular-nums">
+            {pwa.buildLabel}
+            {pwa.buildId ? ` (${pwa.buildId})` : ''}
+          </span>
+        </Row>
+        {pwa.latestVersionLabel && pwa.updateAvailable && (
+          <Row className="flex items-center justify-between gap-3">
+            <span className="text-[15px] text-white/75">Available</span>
+            <span className="truncate text-[14px] font-medium text-emerald-200 tabular-nums">{pwa.latestVersionLabel}</span>
+          </Row>
+        )}
         {pwa.checkStatus && (
           <Row>
             <p role="status" className="text-[13px] text-white/70">
@@ -248,8 +275,8 @@ export function ReportIssueSheet() {
               {pwa.checking ? 'Checking…' : 'Check for update'}
             </GlassButton>
           )}
-          <GlassButton onClick={pwa.reload}>
-            <RotateCw size={16} aria-hidden="true" /> Reload app
+          <GlassButton onClick={pwa.forceRefresh}>
+            <RotateCw size={16} aria-hidden="true" /> Force refresh
           </GlassButton>
           <GlassButton
             onClick={() => {
