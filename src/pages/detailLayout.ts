@@ -9,16 +9,16 @@ export const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 /** Pure: CSS variable values for a raw scrollTop. Exported for tests. */
 export function heroVars(scrollTop: number): Record<string, string> {
   const sy = Math.min(150, Math.max(0, scrollTop));
-  const p = clamp01(sy / 130);
-  const tempT = clamp01((sy - 30) / 75);
+  const p = clamp01(sy / 120);
+  const tempT = clamp01((sy - 25) / 65);
   return {
     '--sy': sy.toFixed(1),
-    '--hero-y': `${(-32 * p).toFixed(2)}px`,
-    '--hl-o': (1 - clamp01(sy / 40)).toFixed(3),
-    '--cond-o': (1 - clamp01((sy - 15) / 45)).toFixed(3),
+    '--hero-y': `${(-18 * p).toFixed(2)}px`,
+    '--hl-o': (1 - clamp01(sy / 28)).toFixed(3),
+    '--cond-o': (1 - clamp01((sy - 10) / 38)).toFixed(3),
     '--temp-o': (1 - tempT).toFixed(3),
     '--temp-s': (1 - 0.16 * tempT).toFixed(4),
-    '--sub-o': clamp01((sy - 85) / 45).toFixed(3),
+    '--sub-o': clamp01((sy - 75) / 45).toFixed(3),
   };
 }
 

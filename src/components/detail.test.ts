@@ -6,10 +6,17 @@ import { bentoSpans, bentoUnits, daysBetween, relativeDays, sunCurveLayout } fro
 import { moonLitPath } from './icons/WeatherIcons';
 
 describe('heroVars', () => {
-  it('is fully expanded at 0 and collapsed at ≥130', () => {
+  it('is fully expanded at 0, fades H/L before crossing the gap, and collapses by 120', () => {
     const a = heroVars(0);
     expect(a['--temp-o']).toBe('1.000');
     expect(a['--sub-o']).toBe('0.000');
+    expect(a['--hero-y']).toBe('0.00px');
+    const mid = heroVars(30);
+    expect(mid['--hl-o']).toBe('0.000');
+    const settled = heroVars(120);
+    expect(settled['--temp-o']).toBe('0.000');
+    expect(settled['--sub-o']).toBe('1.000');
+    expect(settled['--hero-y']).toBe('-18.00px');
     const b = heroVars(400);
     expect(b['--sy']).toBe('150.0');
     expect(b['--temp-o']).toBe('0.000');

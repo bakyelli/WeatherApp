@@ -75,9 +75,13 @@ function PullToRefreshLayer({
     </div>
   );
 }
-/** Scroll-pane spacer below the safe top so the Hourly card rests under the expanded hero
- * (IMG_0088: card top 331px below --safe-top-pad; IMG_0093: ~325px). */
-const HERO_SPACER = 330;
+/**
+ * Scroll-pane spacer base offsets below `--safe-top-pad` so the Hourly card rests a balanced
+ * ~30px beneath the expanded hero (accounting for whether "MY LOCATION" is shown and scaling
+ * with the clamped temperature height so there is no dead void above the first card).
+ */
+const HERO_SPACER_BASE = 149;
+const HERO_MY_LOC_EXTRA = 20;
 
 interface CityDetailProps {
   location: AppLocation;
@@ -108,10 +112,11 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
 
   const compactHero = useMediaQuery('(max-height: 500px)');
   const topOffset = preview ? PREVIEW_TOP_OFFSET : 0;
-  // Slightly roomier collapsed height to clear F3 typography (38px city + 24px subline).
-  const collapsedExtra = (compactHero ? (location.isMyLocation ? 96 : 76) : location.isMyLocation ? 118 : 96) + topOffset;
-  const heroSpacer = compactHero ? 204 : HERO_SPACER;
-  const spacerCss = `calc(var(--safe-top-pad) + ${heroSpacer + topOffset}px)`;
+  // Collapsed height to clear city + compact subline (+ MY LOCATION when shown).
+  const collapsedExtra = (compactHero ? (location.isMyLocation ? 86 : 70) : location.isMyLocation ? 106 : 86) + topOffset;
+  const spacerCss = compactHero
+    ? `calc(var(--safe-top-pad) + ${(location.isMyLocation ? 178 : 162) + topOffset}px)`
+    : `calc(var(--safe-top-pad) + ${HERO_SPACER_BASE + (location.isMyLocation ? HERO_MY_LOC_EXTRA : 0) + topOffset}px + clamp(74px, 22vw, 94px) * 0.92)`;
 
   // rAF-driven scroll → CSS vars (zero React re-renders while scrolling).
   //
@@ -275,7 +280,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
       {/* ---------------- Collapsing hero (sibling overlay, outside the mask) */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 z-30 px-6 text-center"
-        style={{ paddingTop: `calc(var(--safe-top-pad) + ${(compactHero ? 16 : 42) + topOffset}px)` }}
+        style={{ paddingTop: `calc(var(--safe-top-pad) + ${(compactHero ? 12 : 24) + topOffset}px)` }}
       >
         <div
           style={{
@@ -286,26 +291,32 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
           }}
         >
           {location.isMyLocation && (
-            <div className={`mb-1 font-semibold uppercase leading-[1.2] tracking-[0.02em] text-white text-shadow-soft ${compactHero ? 'text-[13px]' : 'text-[17px]'}`}>
+            <div className={`mb-0.5 pl-[0.04em] font-semibold uppercase leading-[1.2] tracking-[0.04em] text-white text-shadow-soft ${compactHero ? 'text-[12px]' : 'text-[15px]'}`}>
               My Location
             </div>
           )}
-          <h1 className={`truncate font-normal leading-[1.12] tracking-normal text-white text-shadow-hero ${compactHero ? 'text-[28px]' : 'text-[38px]'}`}>
+          <h1 className={`truncate font-normal leading-[1.08] tracking-normal text-white text-shadow-hero ${compactHero ? 'text-[28px]' : 'text-[36px]'}`}>
             {location.name}
           </h1>
           <div className="relative">
             <div
-              className={`origin-top leading-[0.98] tracking-[-0.03em] text-white tabular-nums text-shadow-temp ${
-                compactHero ? 'my-0.5 text-[length:clamp(54px,14vh,68px)]' : 'mb-1.5 mt-1 text-[length:clamp(76px,23vw,98px)]'
+              className={`origin-top leading-[0.92] text-white text-shadow-temp ${
+                compactHero ? 'my-0.5 text-[length:clamp(52px,13vh,64px)]' : 'my-0.5 text-[length:clamp(74px,22vw,94px)]'
               }`}
               style={{ opacity: 'var(--temp-o, 1)', transform: 'scale(var(--temp-s, 1))', ...HERO_TEMP_WEIGHT }}
             >
               {temp != null ? (
                 <>
-                  <span className="relative inline-block" aria-hidden="true">
-                    {temp < 0 ? <span className="mr-[-0.04em]">-</span> : null}
-                    {Math.abs(temp)}
-                    <span className="absolute left-full top-0">°</span>
+                  {/* Optical centering: keep ° inline with subtle left offset for non-negative temps
+                      so the numeral+° center of visual mass aligns cleanly with city/condition/H-L. */}
+                  <span
+                    className="inline-block"
+                    style={temp >= 0 ? { paddingLeft: '0.14em' } : undefined}
+                    aria-hidden="true"
+                  >
+                    {temp < 0 ? <span className="mr-[-0.03em]">-</span> : null}
+                    <span className="tracking-[-0.02em]">{Math.abs(temp)}</span>
+                    <span className="tracking-normal">°</span>
                   </span>
                   <span className="sr-only">{`${temp} degrees`}</span>
                 </>
@@ -315,18 +326,18 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
                   <span className="sr-only">Unavailable</span>
                 </>
               ) : (
-                <span className="inline-block h-[96px] w-[96px] rounded-2xl skeleton align-middle opacity-50" />
+                <span className={`inline-block rounded-2xl skeleton align-middle opacity-50 ${compactHero ? 'h-[54px] w-[54px]' : 'h-[78px] w-[78px]'}`} />
               )}
             </div>
             <div
-              className={`truncate font-medium leading-[1.2] tracking-[-0.01em] text-white text-shadow-soft ${compactHero ? 'min-h-[22px] text-[18px]' : 'min-h-[29px] text-[24px]'}`}
+              className={`truncate font-medium leading-[1.2] tracking-[-0.01em] text-white text-shadow-soft ${compactHero ? 'min-h-[21px] text-[17px]' : 'min-h-[25px] text-[21px]'}`}
               style={{ opacity: 'var(--cond-o, 1)' }}
             >
               {condition}
             </div>
             {range && (
               <div
-                className={`flex justify-center gap-[10px] font-medium leading-[1.2] tracking-[-0.01em] text-white tabular-nums text-shadow-soft ${compactHero ? 'text-[18px]' : 'text-[24px]'}`}
+                className={`mt-0.5 flex justify-center gap-[10px] font-medium leading-[1.2] tracking-[-0.01em] text-white tabular-nums text-shadow-soft ${compactHero ? 'text-[17px]' : 'text-[21px]'}`}
                 style={{ opacity: 'var(--hl-o, 1)' }}
               >
                 <span>H:{toDisplayTemp(range.maxC, tU)}°</span>
@@ -335,7 +346,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
             )}
             {/* compact subline `6° | Cloudy`, tucked directly below the city name */}
             <div
-              className={`absolute inset-x-0 top-0 truncate font-medium leading-[1.2] tracking-[-0.01em] text-white/[0.92] tabular-nums text-shadow-soft ${compactHero ? 'text-[18px]' : 'text-[24px]'}`}
+              className={`absolute inset-x-0 top-0.5 truncate font-medium leading-[1.2] tracking-[-0.01em] text-white/[0.92] tabular-nums text-shadow-soft ${compactHero ? 'text-[17px]' : 'text-[21px]'}`}
               style={{ opacity: 'var(--sub-o, 0)' }}
               aria-hidden="true"
             >

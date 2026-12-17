@@ -26,7 +26,7 @@
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   /* Height of the pinned collapsed hero (DetailPage may override per slide). */
-  --collapsed-hero-h: calc(var(--safe-top-pad) + 90px);
+  --collapsed-hero-h: calc(var(--safe-top-pad) + 86px);
   --list-canvas: linear-gradient(180deg, #48505b 0%, #464e58 100%);
   color-scheme: dark;
 }
