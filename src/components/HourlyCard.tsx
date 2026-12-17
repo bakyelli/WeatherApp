@@ -88,9 +88,16 @@ export const HourlyCard = memo(function HourlyCard({
   }
 
   return (
-    <section ref={cardRef} className="relative" aria-label="Hourly forecast">
+    <section
+      ref={cardRef}
+      className="relative rounded-[20px]"
+      // overflow: clip (not a scroll container, so the sticky header keeps working) clips the
+      // pinned header to the card's rounded rect as the card leaves under the collapsed hero.
+      style={{ overflow: 'clip' }}
+      aria-label="Hourly forecast"
+    >
       <header
-        className="sticky z-20 flex h-16 items-center justify-between gap-2 rounded-t-[20px] border-[0.5px] border-b-0 border-white/[0.08] pb-2 pl-4 pr-4 pt-[14px]"
+        className="sticky z-20 flex h-16 items-center justify-between gap-2 rounded-t-[20px] border-[0.5px] border-b-0 border-white/[0.08] pb-2 pl-4 pr-4 pt-[14px] max-[389px]:pb-1 max-[389px]:pt-2"
         style={{ ...glass, top: 'var(--sticky-top, var(--collapsed-hero-h, 0px))' }}
       >
         <div className="relative h-full min-w-0 flex-1">
@@ -99,15 +106,15 @@ export const HourlyCard = memo(function HourlyCard({
             style={{ opacity: 'calc(1 - var(--hourly-stuck, 0))' }}
           >
             <h2 className="truncate text-[20px] font-semibold leading-[1.2] tracking-[-0.01em] text-white">{title}</h2>
-            <p className="truncate text-[14px] font-normal leading-[1.25] text-white/[0.78]">{subtitle}</p>
+            <p className="truncate text-[14px] font-normal leading-[1.25] text-white/[0.78] max-[389px]:line-clamp-2 max-[389px]:whitespace-normal max-[389px]:text-[13px] max-[389px]:leading-[1.15]">{subtitle}</p>
           </div>
           <div
-            className="pointer-events-none absolute inset-0 flex items-center gap-1.5 text-[13px] font-semibold uppercase leading-[1.2] tracking-[0.03em] text-white/[0.62]"
+            className="pointer-events-none absolute inset-0 flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold uppercase leading-[1.2] tracking-[0.03em] text-white/[0.62] max-[389px]:text-[12px] max-[389px]:tracking-[0.01em]"
             style={{ opacity: 'var(--hourly-stuck, 0)' }}
             aria-hidden="true"
           >
-            <Clock size={14} strokeWidth={2.2} />
-            <span>Hourly Forecast</span>
+            <Clock size={14} strokeWidth={2.2} className="shrink-0" />
+            <span className="min-w-0 truncate">Hourly Forecast</span>
           </div>
         </div>
         <ModeSwitcher mode={mode} onChange={onModeChange} />
@@ -198,7 +205,7 @@ function ConditionsStrip({ items, units, onOpen }: { items: TimelineItem[]; unit
             </div>
             <div
               className={`absolute inset-x-0 top-[116px] whitespace-nowrap text-center font-medium leading-[25px] text-white tabular-nums ${
-                isSun ? 'text-[18px]' : 'text-[21px]'
+                isSun ? 'text-[20px]' : 'text-[21px]'
               }`}
               aria-hidden="true"
             >
@@ -340,7 +347,8 @@ function WindStrip({
         const isSun = it.kind !== 'hour';
         const speed = toDisplayWind(p.windSpeedKmh, units.wind);
         const gust = toDisplayWind(p.windGustKmh, units.wind);
-        const pillY = chartTop + (chart.itemY[i] ?? CHART_H);
+        // Pill (24px tall) centred on the line, clamped to stay fully inside the card.
+        const pillY = chartTop + Math.min(chart.itemY[i] ?? CHART_H, CHART_H - 12 - 6);
         return (
           <button
             key={it.key}

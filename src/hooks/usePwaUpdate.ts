@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
 const AUTO_CHECK_MIN_GAP_MS = 60_000;
@@ -35,7 +44,7 @@ function formatBuildTime(iso: string): string {
  * skipWaiting + controllerchange AND waiting SWs) and exposes manual
  * "Check for update", "Update now", and "Reload app" controls.
  */
-export function usePwaUpdate(): PwaUpdateState {
+function usePwaUpdateState(): PwaUpdateState {
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const lastCheckMsRef = useRef(0);
   const [controllerUpdated, setControllerUpdated] = useState(false);
@@ -192,4 +201,22 @@ export function usePwaUpdate(): PwaUpdateState {
     applyUpdate,
     reloadApp,
   };
+}
+
+const PwaContext = createContext<PwaUpdateState | null>(null);
+
+/**
+ * Registers the service worker once at the app root (outside auth gating, so signed-out
+ * visitors and first launches still get install/offline/update support).
+ */
+export function PwaProvider({ children }: { children: ReactNode }) {
+  const state = usePwaUpdateState();
+  return createElement(PwaContext.Provider, { value: state }, children);
+}
+
+/** Reads PWA update state from the nearest <PwaProvider>. */
+export function usePwaUpdate(): PwaUpdateState {
+  const ctx = useContext(PwaContext);
+  if (!ctx) throw new Error('usePwaUpdate must be used inside PwaProvider');
+  return ctx;
 }

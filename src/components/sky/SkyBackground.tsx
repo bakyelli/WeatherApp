@@ -320,13 +320,34 @@ export function skyGradient(theme: SkyTheme): string {
 /* Moon                                                                */
 /* ------------------------------------------------------------------ */
 
-const MOON_LIGHT: RGBA = [0xc9, 0xcd, 0xd6, 1];
-const MOON_MARE: RGBA = [0x8d, 0x93, 0xa0, 1];
+const MOON_LIGHT: RGBA = [0xd6, 0xd1, 0xd4, 1];
+const MOON_MARE: RGBA = [0x9c, 0x9a, 0xa4, 1];
 const MOON_DARK: RGBA = [0x3a, 0x42, 0x58, 1];
+
+const ROT_C = Math.cos(0.64);
+const ROT_S = Math.sin(0.64);
+
+/** Non-tiling fbm with a rotation per octave → no axis-aligned/blocky value-noise artefacts. */
+function fbmRot(x: number, y: number, seed: number, octaves: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let px = x;
+  let py = y;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * noise(px + 17.3 * o, py + 9.1 * o, seed + o * 31);
+    norm += amp;
+    const nx = (px * ROT_C - py * ROT_S) * 2.03;
+    py = (px * ROT_S + py * ROT_C) * 2.03;
+    px = nx;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
 
 function drawMoon(canvas: HTMLCanvasElement, phase: number, cssSize: number): void {
   const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 3);
-  const px = Math.round(cssSize * dpr);
+  const px = Math.round(cssSize * Math.max(2, dpr));
   canvas.width = px;
   canvas.height = px;
   const ctx = canvas.getContext('2d');
@@ -334,7 +355,7 @@ function drawMoon(canvas: HTMLCanvasElement, phase: number, cssSize: number): vo
   const img = ctx.createImageData(px, px);
   const d = img.data;
   const c = px / 2;
-  const R = px / 2 - 1;
+  const R = px / 2 - 0.75;
   // Light direction in view space (x → right, z → viewer). 0 = new, .25 = first quarter (right lit),
   // .5 = full, .75 = last quarter (left lit). Northern-hemisphere orientation.
   const th = phase * Math.PI * 2;
@@ -347,47 +368,43 @@ function drawMoon(canvas: HTMLCanvasElement, phase: number, cssSize: number): vo
       const d2 = nx * nx + ny * ny;
       if (d2 > 1.02) continue;
       const dist = Math.sqrt(d2);
+      // Crisp, anti-aliased limb (≈1 device px).
       const edge = Math.min(1, Math.max(0, (1 - dist) * R + 0.5));
       if (edge <= 0) continue;
       const nz = Math.sqrt(Math.max(0, 1 - d2));
       // Surface coords: wrap features around the sphere a little for depth.
-      const sx = nx / (0.65 + 0.35 * nz);
-      const sy = ny / (0.65 + 0.35 * nz);
-      // Maria: big soft dark patches.
-      const m1 =
-        noise(sx * 1.25 + 3.1, sy * 1.25 + 1.7, 5) * 0.5 +
-        noise(sx * 2.7 + 9, sy * 2.7 + 4, 6) * 0.32 +
-        noise(sx * 5.5 + 2, sy * 5.5 + 11, 7) * 0.18;
-      const mare = smoothstep(0.47, 0.68, m1);
-      // Fine crater texture (subtle, crisp).
-      const k1 = noise(sx * 9 + 20, sy * 9 + 7, 9);
-      const k2 = noise(sx * 20 + 3, sy * 20 + 40, 10);
-      const speck = (k1 - 0.5) * 0.07 + (k2 - 0.5) * 0.05;
-      const albedo = Math.min(1.06, Math.max(0.7, 1 - mare * 0.3 + speck));
-      let r = MOON_LIGHT[0] + (MOON_MARE[0] - MOON_LIGHT[0]) * mare * 0.75;
-      let g = MOON_LIGHT[1] + (MOON_MARE[1] - MOON_LIGHT[1]) * mare * 0.75;
-      let b = MOON_LIGHT[2] + (MOON_MARE[2] - MOON_LIGHT[2]) * mare * 0.75;
-      const limb = 0.8 + 0.2 * Math.sqrt(nz);
-      r *= albedo * limb * 1.06;
-      g *= albedo * limb * 1.06;
-      b *= albedo * limb * 1.04;
-      // Analytical terminator (sphere · light) with a slightly soft edge.
+      const sx = nx / (0.6 + 0.4 * nz);
+      const sy = ny / (0.6 + 0.4 * nz);
+      // Maria: large, smooth, low-contrast grey regions.
+      const mare = smoothstep(0.44, 0.7, fbmRot(sx * 1.15 + 3.1, sy * 1.15 + 1.7, 5, 5));
+      // Fine-grained regolith / crater texture.
+      const fine = fbmRot(sx * 7 + 20, sy * 7 + 7, 9, 4) - 0.5;
+      const albedo = Math.min(1.06, Math.max(0.75, 1 + fine * 0.16));
+      const mm = mare * 0.45;
+      let r = MOON_LIGHT[0] + (MOON_MARE[0] - MOON_LIGHT[0]) * mm;
+      let g = MOON_LIGHT[1] + (MOON_MARE[1] - MOON_LIGHT[1]) * mm;
+      let b = MOON_LIGHT[2] + (MOON_MARE[2] - MOON_LIGHT[2]) * mm;
+      const limb = 0.84 + 0.16 * Math.sqrt(nz);
+      r *= albedo * limb;
+      g *= albedo * limb;
+      b *= albedo * limb;
+      // Analytical terminator (sphere · light) with a softly graded edge.
       const ndl = nx * lx + nz * lz;
-      const lit = smoothstep(-0.08, 0.14, ndl);
-      const dr = MOON_DARK[0] * (0.85 + mare * 0.1);
-      const dg = MOON_DARK[1] * (0.85 + mare * 0.1);
-      const db = MOON_DARK[2] * (0.85 + mare * 0.1);
+      const lit = smoothstep(-0.07, 0.16, ndl);
       const i = (y * px + x) * 4;
-      d[i] = Math.min(255, dr + (r - dr) * lit);
-      d[i + 1] = Math.min(255, dg + (g - dg) * lit);
-      d[i + 2] = Math.min(255, db + (b - db) * lit);
-      d[i + 3] = Math.round(255 * edge * (0.07 + 0.93 * lit));
+      d[i] = Math.min(255, MOON_DARK[0] + (r - MOON_DARK[0]) * lit);
+      d[i + 1] = Math.min(255, MOON_DARK[1] + (g - MOON_DARK[1]) * lit);
+      d[i + 2] = Math.min(255, MOON_DARK[2] + (b - MOON_DARK[2]) * lit);
+      d[i + 3] = Math.round(255 * edge * (0.06 + 0.94 * lit));
     }
   }
   ctx.putImageData(img, 0, 0);
 }
 
-const MOON_SIZE = 76;
+/** Matches IMG_0090/0091: ~52px disc centred at (50% − 84px, safe-top + 10px), up-left of the city name. */
+const MOON_SIZE = 52;
+const MOON_TOP = 'max(4px, calc(var(--safe-top-pad, env(safe-area-inset-top, 0px)) - 16px))';
+const MOON_LEFT = 'calc(50% - 110px)';
 
 function Moon({ phase }: { phase: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -395,18 +412,19 @@ function Moon({ phase }: { phase: number }) {
     if (ref.current) drawMoon(ref.current, phase, MOON_SIZE);
   }, [phase]);
   const illum = (1 - Math.cos(phase * Math.PI * 2)) / 2;
-  const top = `calc(var(--safe-top-pad, env(safe-area-inset-top, 0px)) + 12px)`;
+  const halo = MOON_SIZE * 3;
+  const off = (halo - MOON_SIZE) / 2;
   return (
     <>
       <div
         style={{
           position: 'absolute',
-          top: `calc(${top} - ${MOON_SIZE * 1.25}px)`,
-          left: `calc(50% - 108px - ${MOON_SIZE * 1.25}px)`,
-          width: MOON_SIZE * 3.5,
-          height: MOON_SIZE * 3.5,
+          top: `calc(${MOON_TOP} - ${off}px)`,
+          left: `calc(${MOON_LEFT} - ${off}px)`,
+          width: halo,
+          height: halo,
           borderRadius: '50%',
-          background: `radial-gradient(circle, rgba(214,222,240,${(0.03 + 0.2 * illum).toFixed(3)}) 0%, rgba(190,202,228,${(0.015 + 0.09 * illum).toFixed(3)}) 22%, rgba(170,184,214,0) 50%)`,
+          background: `radial-gradient(circle, rgba(214,220,238,${(0.02 + 0.12 * illum).toFixed(3)}) 0%, rgba(190,200,226,${(0.01 + 0.05 * illum).toFixed(3)}) 28%, rgba(170,184,214,0) 60%)`,
           pointerEvents: 'none',
           zIndex: 1,
         }}
@@ -415,13 +433,12 @@ function Moon({ phase }: { phase: number }) {
         ref={ref}
         style={{
           position: 'absolute',
-          top,
-          left: 'calc(50% - 108px)',
+          top: MOON_TOP,
+          left: MOON_LEFT,
           width: MOON_SIZE,
           height: MOON_SIZE,
           zIndex: 1,
-          opacity: 0.94,
-          filter: 'drop-shadow(0 0 6px rgba(220,228,245,0.28))',
+          opacity: 0.93,
         }}
       />
     </>

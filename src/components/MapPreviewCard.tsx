@@ -18,7 +18,8 @@ export interface MapPreviewCardProps {
   location: AppLocation;
   forecast: NormalizedForecast | null;
   mode: ForecastMode;
-  onOpen(): void;
+  /** Omit for a non-interactive card (e.g. City Preview sheet). */
+  onOpen?: () => void;
 }
 
 function MapPreviewCardImpl({ location, forecast, mode, onOpen: onOpenProp }: MapPreviewCardProps) {
@@ -26,7 +27,8 @@ function MapPreviewCardImpl({ location, forecast, mode, onOpen: onOpenProp }: Ma
   // Latest onOpen without making the callback identity a re-render trigger.
   const onOpenRef = useRef(onOpenProp);
   onOpenRef.current = onOpenProp;
-  const onOpen = useCallback(() => onOpenRef.current(), []);
+  const onOpen = useCallback(() => onOpenRef.current?.(), []);
+  const interactive = !!onOpenProp;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [near, setNear] = useState(false);
   const [onScreen, setOnScreen] = useState(false);
@@ -79,12 +81,18 @@ function MapPreviewCardImpl({ location, forecast, mode, onOpen: onOpenProp }: Ma
   return (
     <div
       ref={rootRef}
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={onKeyDown}
-      aria-label={`Open ${layer === 'wind' ? 'wind' : 'precipitation'} map for ${location.name}`}
-      className="weather-card block w-full cursor-pointer select-none text-left outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:opacity-90"
+      {...(interactive
+        ? {
+            role: 'button',
+            tabIndex: 0,
+            onClick: onOpen,
+            onKeyDown,
+            'aria-label': `Open ${layer === 'wind' ? 'wind' : 'precipitation'} map for ${location.name}`,
+          }
+        : {})}
+      className={`weather-card block w-full select-none text-left outline-none ${
+        interactive ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-white/60 active:opacity-90' : ''
+      }`}
     >
       <div
         className="flex items-center gap-[6px] px-4 pb-[10px] pt-3 uppercase"
@@ -153,6 +161,7 @@ export const MapPreviewCard = memo(
   MapPreviewCardImpl,
   (a, b) =>
     a.mode === b.mode &&
+    !!a.onOpen === !!b.onOpen &&
     a.forecast === b.forecast &&
     a.location.id === b.location.id &&
     a.location.lat === b.location.lat &&

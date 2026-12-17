@@ -373,7 +373,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
             >
               <p className="text-[13px] leading-snug text-white/75 tabular-nums">
                 Weather for {location.name} ·{' '}
-                {entry?.offline ? `Offline · ${formatRelative(forecast.fetchedAt, nowMs)}` : `Updated ${formatRelative(forecast.fetchedAt, nowMs)}`}
+                {entry?.offline ? `Offline · ${formatRelative(forecast.fetchedAt, nowMs)}` : `Updated ${formatRelative(forecast.fetchedAt, nowMs).replace(/^Just now$/, 'just now')}`}
               </p>
               {preview ? (
                 <p className="mt-2 text-[13px] text-white/70">Source: {forecast.providerLabel}</p>

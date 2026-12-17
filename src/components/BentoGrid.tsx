@@ -217,7 +217,8 @@ function Compass({ dirDeg, speed, unit }: { dirDeg: number | null; speed: number
         })}
         {rot != null && (
           <g transform={`rotate(${rot} ${C} ${C})`}>
-            <line x1={C} y1={C + 40} x2={C} y2={C - 36} stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+            <line x1={C} y1={C + 40} x2={C} y2={C + 24} stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+            <line x1={C} y1={C - 24} x2={C} y2={C - 36} stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
             <path d={`M${C - 6} ${C - 30} L${C} ${C - 42} L${C + 6} ${C - 30} Z`} fill="#FFFFFF" />
             <circle cx={C} cy={C + 40} r="3.4" fill="none" stroke="#FFFFFF" strokeWidth="2" />
           </g>

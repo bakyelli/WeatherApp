@@ -6,6 +6,7 @@ import { LoginScreen } from './pages/LoginScreen';
 import { DetailPage } from './pages/DetailPage';
 import { ListPage } from './pages/ListPage';
 import { Toast } from './components/Toast';
+import { PwaProvider } from './hooks/usePwaUpdate';
 import { getSkyTheme } from './utils/skyTheme';
 import type { SheetState } from './types';
 
@@ -158,8 +159,10 @@ function Gate() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <Gate />
-    </AuthProvider>
+    <PwaProvider>
+      <AuthProvider>
+        <Gate />
+      </AuthProvider>
+    </PwaProvider>
   );
 }

@@ -125,7 +125,7 @@ export function BottomToolbar({
       className={`pointer-events-none absolute inset-x-0 z-40 ${className}`}
       style={{ bottom: 'calc(var(--safe-bottom-pad) + 8px)' }}
     >
-      <div className="mx-auto flex max-w-[680px] items-center justify-between px-7">
+      <div className="mx-auto flex max-w-[680px] items-center justify-between px-7 min-[1024px]:max-w-[788px] min-[1024px]:px-12">
         <button
           type="button"
           onClick={onMap}
