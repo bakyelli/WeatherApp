@@ -65,8 +65,9 @@ export function WindSparkline({ geo, scaleMax, width = W, height = H, label }: W
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
-      role="img"
+      role={label ? 'img' : undefined}
       aria-label={label}
+      aria-hidden={label ? undefined : true}
       className="block shrink-0 overflow-hidden rounded-[4px]"
       style={{ borderRadius: 4 }}
     >

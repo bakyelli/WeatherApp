@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppLocation, ForecastEntry, GeoResult } from '../types';
 import { useApp } from '../state/AppContext';
-import { useBackHandler } from '../utils/backNavigation';
 import { fetchForecast } from '../services/weather';
 import { getSkyTheme } from '../utils/skyTheme';
+import { rollForecastToNow } from '../utils/rollover';
 import { CityDetail } from '../pages/DetailPage';
-import { CLOSE_SEARCH_EVENT, findSavedMatch } from './SearchOverlay';
+import { CLOSE_SEARCH_EVENT, findSavedMatch } from './searchUtils';
 
 function previewLocation(geo: GeoResult): AppLocation {
   return {
@@ -57,7 +57,9 @@ function CityPreviewInner({ geo }: { geo: GeoResult }) {
   // Saved city → use the shared forecast store. Unsaved → fetch a one-off full forecast.
   const [ownEntry, setOwnEntry] = useState<ForecastEntry>({ forecast: null, status: 'loading', error: null, offline: false });
   const [adding, setAdding] = useState(false);
+  const addingRef = useRef(false);
   const [shown, setShown] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setShown(true));
@@ -85,18 +87,35 @@ function CityPreviewInner({ geo }: { geo: GeoResult }) {
         setOwnEntry({
           forecast: null,
           status: 'error',
-          error: err instanceof Error ? err.message : 'Failed to load forecast',
+          error: offline
+            ? "You're offline. Connect to the internet to preview this city."
+            : `Couldn't load the forecast${err instanceof Error && err.message ? ` (${err.message})` : ''}.`,
           offline,
         });
       });
     return () => ctrl.abort();
-  }, [savedApp?.id, geo.lat, geo.lon, geo.timezone, settings.defaultProvider]);
+  }, [savedApp?.id, geo.lat, geo.lon, geo.timezone, settings.defaultProvider, retryKey]);
 
-  const entry: ForecastEntry | undefined = savedApp ? forecasts[savedApp.id] : ownEntry;
+  // An unsaved preview that failed offline retries by itself once the connection returns.
+  const failed = !savedApp && ownEntry.status === 'error';
+  useEffect(() => {
+    if (!failed) return;
+    const onOnline = () => setRetryKey((k) => k + 1);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [failed]);
+
+  const entry: ForecastEntry | undefined = useMemo(() => {
+    if (savedApp) return forecasts[savedApp.id];
+    // The one-off preview forecast isn't managed by useForecasts: roll it past city-local midnight too.
+    if (!ownEntry.forecast) return ownEntry;
+    const rolled = rollForecastToNow(ownEntry.forecast, nowMs);
+    return rolled === ownEntry.forecast ? ownEntry : { ...ownEntry, forecast: rolled };
+  }, [savedApp, forecasts, ownEntry, nowMs]);
   const forecast = entry?.forecast ?? null;
   const theme = useMemo(() => getSkyTheme(forecast, nowMs), [forecast, nowMs]);
 
-  useBackHandler(true, closeSheet, 30);
+  // Back handler (priority 30) is registered eagerly in AppContext for all sheets (avoids lazy-load race).
 
   const finish = (id: string) => {
     closeSheet();
@@ -114,12 +133,14 @@ function CityPreviewInner({ geo }: { geo: GeoResult }) {
       if (!isWide) setView('detail');
       return;
     }
-    if (adding) return;
+    if (addingRef.current) return; // double-tap guard (state updates are async)
+    addingRef.current = true;
     setAdding(true);
     try {
       const created = await addLocation(geo);
       finish(created.id);
     } catch {
+      addingRef.current = false;
       setAdding(false);
       showToast(`Couldn't add ${geo.name}. Please try again.`);
     }
@@ -164,6 +185,21 @@ function CityPreviewInner({ geo }: { geo: GeoResult }) {
           {saved ? 'Done' : adding ? 'Adding…' : 'Add'}
         </button>
       </div>
+
+      {failed && (
+        <div
+          className="absolute inset-x-0 z-10 flex justify-center px-4"
+          style={{ bottom: 'calc(var(--safe-bottom-pad) + 24px)' }}
+        >
+          <button
+            type="button"
+            onClick={() => setRetryKey((k) => k + 1)}
+            className="liquid-glass-pill flex h-11 items-center rounded-full px-5 text-[16px] font-semibold text-white active:scale-95"
+          >
+            Try again
+          </button>
+        </div>
+      )}
     </div>
   );
 }

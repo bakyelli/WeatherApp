@@ -23,7 +23,7 @@ export function Section({
         </h3>
       )}
       <div className="overflow-hidden rounded-[16px] border border-white/[0.06] bg-white/[0.08]">{children}</div>
-      {footer && <p className="mt-2 px-1 text-[12px] leading-snug text-white/55">{footer}</p>}
+      {footer && <p className="mt-2 px-1 text-[12px] leading-snug text-white/65">{footer}</p>}
     </section>
   );
 }
@@ -65,12 +65,14 @@ export function Segmented<T extends string>({
       className="flex w-full gap-0.5 rounded-full bg-black/25 p-[3px]"
       onKeyDown={(e) => {
         const idx = options.findIndex((o) => o.value === value);
-        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % options.length;
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + options.length) % options.length;
+        if (nextIdx >= 0) {
           e.preventDefault();
-          onChange(options[(idx + 1) % options.length].value);
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          onChange(options[(idx - 1 + options.length) % options.length].value);
+          onChange(options[nextIdx].value);
+          const radios = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+          radios[nextIdx]?.focus();
         }
       }}
     >

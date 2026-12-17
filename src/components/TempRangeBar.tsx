@@ -38,7 +38,8 @@ export function TempRangeBar({ lowC, highC, globalMin, globalMax, currentC, clas
           style={{
             left: `${Math.min(100, Math.max(0, dot))}%`,
             transform: 'translate(-50%, -50%)',
-            boxShadow: '0 0 0 2.5px rgba(42, 52, 68, 0.88)',
+            // A gap in the card colour around the dot (IMG_0088), not a dark target ring.
+            boxShadow: '0 0 0 2px var(--card-tint-solid, rgba(42, 52, 68, 0.88))',
           }}
         />
       )}

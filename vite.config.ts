@@ -50,7 +50,10 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        // `/__/*` are Firebase Hosting reserved URLs. authDomain is this origin, so the sign-in
+        // handler, popup and auth iframe are navigations inside the SW scope — they must reach
+        // the network, never the app shell. robots.txt likewise.
+        navigateFallbackDenylist: [/^\/__\//, /^\/api\//, /^\/robots\.txt$/],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
       },
     }),

@@ -6,21 +6,21 @@ describe('timeOfDay windows', () => {
   const sr = 8 * 60; // 08:00
   const ss = 17 * 60; // 17:00
   it('classifies window edges', () => {
-    expect(timeOfDayFromMinutes(sr - 51, sr, ss)).toBe('night');
-    expect(timeOfDayFromMinutes(sr - 50, sr, ss)).toBe('dawn');
+    expect(timeOfDayFromMinutes(sr - 46, sr, ss)).toBe('night');
+    expect(timeOfDayFromMinutes(sr - 45, sr, ss)).toBe('dawn');
     expect(timeOfDayFromMinutes(sr + 40, sr, ss)).toBe('dawn');
     expect(timeOfDayFromMinutes(sr + 41, sr, ss)).toBe('day');
-    expect(timeOfDayFromMinutes(ss - 46, sr, ss)).toBe('day');
-    expect(timeOfDayFromMinutes(ss - 45, sr, ss)).toBe('dusk');
-    expect(timeOfDayFromMinutes(ss + 45, sr, ss)).toBe('dusk');
-    expect(timeOfDayFromMinutes(ss + 46, sr, ss)).toBe('night');
+    expect(timeOfDayFromMinutes(ss - 31, sr, ss)).toBe('day');
+    expect(timeOfDayFromMinutes(ss - 30, sr, ss)).toBe('dusk');
+    expect(timeOfDayFromMinutes(ss + 20, sr, ss)).toBe('dusk');
+    expect(timeOfDayFromMinutes(ss + 21, sr, ss)).toBe('night');
     expect(timeOfDayFromMinutes(0, sr, ss)).toBe('night');
   });
   it('uses the city timezone for now', () => {
     const f = makeForecast({ timezone: 'America/Los_Angeles', utcOffsetSeconds: -28800, sunrise: '07:20', sunset: '16:55' });
     expect(getTimeOfDay(at('2026-12-17T12:00', 'America/Los_Angeles'), f)).toBe('day');
     expect(getTimeOfDay(at('2026-12-17T07:00', 'America/Los_Angeles'), f)).toBe('dawn');
-    expect(getTimeOfDay(at('2026-12-17T17:20', 'America/Los_Angeles'), f)).toBe('dusk');
+    expect(getTimeOfDay(at('2026-12-17T17:10', 'America/Los_Angeles'), f)).toBe('dusk');
     expect(getTimeOfDay(at('2026-12-17T22:00', 'America/Los_Angeles'), f)).toBe('night');
   });
   it('falls back to is_day when sunrise/sunset missing (polar)', () => {

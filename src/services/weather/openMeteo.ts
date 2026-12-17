@@ -18,7 +18,8 @@ import {
   type RawModelData,
   type RawValue,
 } from '../../utils/stitch';
-import { addDays, localNowIso, zonedIsoToEpoch } from '../../utils/time';
+import { addDays, localNowIso } from '../../utils/time';
+import { HttpError, parseRetryAfter } from '../http';
 import { describeWeather, precipTypeFromAmounts } from '../../utils/wmo';
 import type { OpenMeteoModel } from './types';
 
@@ -228,23 +229,17 @@ export function toNormalized(
 ): NormalizedForecast {
   const tz = data.timezone || 'UTC';
   const curRaw = data.current;
-  const nowIso = str(curRaw?.time ?? null) ?? localNowIso(meta.fetchedAt, tz);
+  const off = Number.isFinite(data.utcOffsetSeconds) ? data.utcOffsetSeconds : 0;
+  // Open-Meteo labels EVERY timestamp of a response with one fixed offset (the city's offset at
+  // request time, `utc_offset_seconds`) — verified live: NYC on 2026-11-01 comes back as GMT-5 for
+  // the whole series. So the true instant is `label − offset`; we then relabel to the real wall
+  // clock of the city's IANA zone (identity unless a DST change falls inside the window).
+  const epochOf = (iso: string): number => fixedOffsetEpoch(iso, off);
+  const relabel = (iso: string): string => localNowIso(fixedOffsetEpoch(iso, off), tz);
+  const rawNow = str(curRaw?.time ?? null);
+  const nowIso = rawNow ? relabel(rawNow) : localNowIso(meta.fetchedAt, tz);
   const today = nowIso.slice(0, 10);
   const keepFrom = `${addDays(today, -1)}T18:00`;
-
-  // offset per local date (DST-safe to within the transition hour)
-  const offsetCache = new Map<string, number>();
-  const epochOf = (iso: string): number => {
-    const date = iso.slice(0, 10);
-    let off = offsetCache.get(date);
-    if (off == null) {
-      const noon = zonedIsoToEpoch(`${date}T12:00`, tz, data.utcOffsetSeconds);
-      off = (Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10), 12) - noon) / 1000;
-      offsetCache.set(date, off);
-    }
-    // noon offset is the first guess; zonedIsoToEpoch corrects transition hours (00–03 on DST days)
-    return zonedIsoToEpoch(iso, tz, off);
-  };
 
   // ---- hourly
   const hourly: HourlyPoint[] = [];
@@ -252,9 +247,12 @@ export function toNormalized(
   if (hb) {
     const v = (k: string, i: number) => num(hb.values[k]?.[i]);
     for (let i = 0; i < hb.time.length; i++) {
-      const time = hb.time[i];
+      const rawTime = hb.time[i];
       const tempC = v('temperature_2m', i);
-      if (tempC == null || time < keepFrom) continue;
+      if (tempC == null || typeof rawTime !== 'string') continue;
+      const epochMs = epochOf(rawTime);
+      const time = localNowIso(epochMs, tz);
+      if (time < keepFrom) continue;
       const isDay = v('is_day', i) !== 0;
       const code = v('weather_code', i) ?? 3;
       const cc = v('cloud_cover', i);
@@ -264,7 +262,7 @@ export function toNormalized(
       const vis = v('visibility', i);
       hourly.push({
         time,
-        epochMs: epochOf(time),
+        epochMs,
         tempC,
         feelsLikeC: v('apparent_temperature', i),
         weatherCode: code,
@@ -323,6 +321,7 @@ export function toNormalized(
       let precipSum = v('precipitation_sum', i);
       if (precipSum == null && hours.length) precipSum = hours.reduce((a, h) => a + h.precipMm, 0);
       const probs = hours.map((h) => h.precipProbPct).filter((x): x is number => x != null);
+      const sun = normalizeSunEvents(date, str(db.values.sunrise?.[i]), str(db.values.sunset?.[i]), relabel);
       daily.push({
         date,
         weatherCode: code,
@@ -330,8 +329,9 @@ export function toNormalized(
         conditionLabel: desc.label,
         tempMinC: tMin,
         tempMaxC: tMax,
-        sunrise: str(db.values.sunrise?.[i]),
-        sunset: str(db.values.sunset?.[i]),
+        sunrise: sun.sunrise,
+        sunset: sun.sunset,
+        ...(sun.polar ? { polar: sun.polar } : {}),
         precipSumMm: Math.max(0, precipSum ?? 0),
         precipProbMaxPct: v('precipitation_probability_max', i) ?? (probs.length ? Math.max(...probs) : null),
         precipType: precipTypeFromAmounts(rainSum, snowSum, desc.precipType),
@@ -410,13 +410,42 @@ export function toNormalized(
   };
 }
 
+/** Epoch ms of an offset-less `YYYY-MM-DDTHH:mm` label written with a fixed UTC offset. */
+export function fixedOffsetEpoch(iso: string, offsetSec: number): number {
+  const ms = Date.UTC(
+    Number(iso.slice(0, 4)),
+    Number(iso.slice(5, 7)) - 1,
+    Number(iso.slice(8, 10)),
+    Number(iso.slice(11, 13)) || 0,
+    Number(iso.slice(14, 16)) || 0,
+  );
+  return ms - offsetSec * 1000;
+}
+
+/**
+ * Open-Meteo polar sentinels → nulls + a `polar` flag (verified live, Tromsø / Longyearbyen):
+ * polar night = `sunrise === sunset === D T00:00`; midnight sun = `D T00:00` → `D+1 T00:00`.
+ * Real events are relabelled to the city's wall clock.
+ */
+export function normalizeSunEvents(
+  date: string,
+  sunrise: string | null,
+  sunset: string | null,
+  relabel: (iso: string) => string = (s) => s,
+): { sunrise: string | null; sunset: string | null; polar: 'day' | 'night' | null } {
+  const midnight = `${date}T00:00`;
+  if (sunrise && sunset && sunrise === sunset) return { sunrise: null, sunset: null, polar: 'night' };
+  if (sunrise === midnight && sunset === `${addDays(date, 1)}T00:00`) return { sunrise: null, sunset: null, polar: 'day' };
+  return { sunrise: sunrise ? relabel(sunrise) : null, sunset: sunset ? relabel(sunset) : null, polar: null };
+}
+
 // ---------------------------------------------------------------------------
 // Network
 // ---------------------------------------------------------------------------
 
 const fix = (n: number) => (Math.round(n * 10000) / 10000).toString();
 
-async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
+export async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
   const res = await fetch(url, { signal });
   let body: unknown = null;
   try {
@@ -426,7 +455,12 @@ async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
   }
   if (!res.ok) {
     const reason = body && typeof body === 'object' ? (body as { reason?: string }).reason : null;
-    throw new Error(`Open-Meteo ${res.status}${reason ? `: ${reason}` : ''}`);
+    const label = res.status === 429 ? 'rate limit reached' : res.status >= 500 ? 'service unavailable' : '';
+    throw new HttpError(
+      res.status,
+      `Open-Meteo ${res.status}${reason ? `: ${reason}` : label ? `: ${label}` : ''}`,
+      parseRetryAfter(res.headers?.get?.('Retry-After')),
+    );
   }
   return body;
 }
@@ -435,6 +469,7 @@ export function buildForecastUrl(
   locs: Array<{ lat: number; lon: number }>,
   models: string[],
   detail: 'summary' | 'full',
+  opts: { omitUv?: boolean } = {},
 ): string {
   const p = new URLSearchParams();
   p.set('latitude', locs.map((l) => fix(l.lat)).join(','));
@@ -442,8 +477,9 @@ export function buildForecastUrl(
   p.set('models', models.join(','));
   if (detail === 'full') {
     p.set('current', FULL_CURRENT.join(','));
-    p.set('hourly', FULL_HOURLY.join(','));
-    p.set('daily', FULL_DAILY.join(','));
+    // models with a known UV gap get UV from the parallel best_match call; don't ask twice (perf #103)
+    p.set('hourly', (opts.omitUv ? FULL_HOURLY.filter((v) => v !== 'uv_index') : FULL_HOURLY).join(','));
+    p.set('daily', (opts.omitUv ? FULL_DAILY.filter((v) => v !== 'uv_index_max') : FULL_DAILY).join(','));
     p.set('past_days', '1');
     p.set('forecast_days', '10');
   } else {
@@ -528,7 +564,7 @@ export async function fetchOpenMeteoBatch(
     const chunk = locs.slice(start, start + CHUNK);
     const wantUvParallel = opts.detail === 'full' && plan.uvSupplement;
     const [raw, uvRaw] = await Promise.all([
-      getJson(buildForecastUrl(chunk, plan.models, opts.detail), opts.signal),
+      getJson(buildForecastUrl(chunk, plan.models, opts.detail, { omitUv: wantUvParallel }), opts.signal),
       wantUvParallel ? getJson(buildUvUrl(chunk), opts.signal).catch(() => null) : Promise.resolve(null),
     ]);
     const items = normalizeItems(raw);

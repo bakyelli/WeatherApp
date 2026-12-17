@@ -59,13 +59,26 @@ describe('getSkyTheme', () => {
     const f = makeForecast({ sunrise: '08:20', sunset: '16:36' });
     expect(getSkyTheme(f, at('2026-12-17T12:00')).key).toBe('cloudy_day');
     expect(getSkyTheme(f, at('2026-12-17T08:30')).key).toBe('cloudy_dawn');
+    expect(getSkyTheme(f, at('2026-12-17T08:40')).key).toBe('cloudy_day'); // overcast: dawn only until sunrise+15
+    expect(getSkyTheme(f, at('2026-12-17T16:20')).key).toBe('cloudy_day'); // IMG_0087 Herrliberg: grey 16 min before sunset
     expect(getSkyTheme(f, at('2026-12-17T16:30')).key).toBe('cloudy_dusk');
+    expect(getSkyTheme(f, at('2026-12-17T16:57')).key).toBe('cloudy_night');
     expect(getSkyTheme(f, at('2026-12-17T23:00')).key).toBe('cloudy_night');
   });
   it('adds the warm residual glow on early clear nights', () => {
     const f = makeForecast({ sunset: '16:36' });
     f.current.skyCondition = 'clear';
-    expect(getSkyTheme(f, at('2026-12-17T18:00')).bottom).toBe('#4B4860');
+    const early = getSkyTheme(f, at('2026-12-17T18:00'));
+    expect(early).toMatchObject({ key: 'clear_night_residual', top: '#192844', mid: '#3A3F5C', bottom: '#6A5868', themeColor: '#192844' });
     expect(getSkyTheme(f, at('2026-12-17T22:00')).bottom).toBe('#383C58');
+  });
+  it('IMG_0090: Izmir 28 min after sunset is night (moon + stars), not dusk', () => {
+    const f = makeForecast({ timezone: 'Europe/Istanbul', utcOffsetSeconds: 10800, sunrise: '08:13', sunset: '17:52' });
+    f.current.skyCondition = 'clear';
+    const t = getSkyTheme(f, at('2026-12-17T18:20', 'Europe/Istanbul'));
+    expect(t).toMatchObject({ timeOfDay: 'night', stars: true, moon: true, key: 'clear_night_residual' });
+    // partly cloudy keeps its dusk palette inside the window (only overcast is neutralised)
+    f.current.skyCondition = 'partly_cloudy';
+    expect(getSkyTheme(f, at('2026-12-17T17:40', 'Europe/Istanbul')).key).toBe('partly_cloudy_dusk');
   });
 });

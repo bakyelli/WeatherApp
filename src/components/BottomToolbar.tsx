@@ -105,15 +105,19 @@ export function BottomToolbar({
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
       e.preventDefault();
+      e.stopPropagation();
       select(active - 1);
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
       e.preventDefault();
+      e.stopPropagation();
       select(active + 1);
     } else if (e.key === 'Home') {
       e.preventDefault();
+      e.stopPropagation();
       select(0);
     } else if (e.key === 'End') {
       e.preventDefault();
+      e.stopPropagation();
       select(n - 1);
     }
   };

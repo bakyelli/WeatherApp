@@ -1,7 +1,7 @@
 import { ExternalLink } from 'lucide-react';
 import type { AlertSeverity, WeatherAlert } from '../types';
 import { useApp } from '../state/AppContext';
-import { formatClock, getLocalParts, localDateIso } from '../utils/time';
+import { addDays, formatClock, getLocalParts, localDateIso } from '../utils/time';
 import { WarningTriangleIcon } from './icons/WeatherIcons';
 import { Sheet } from './Sheet';
 
@@ -24,7 +24,7 @@ function formatAlertTime(iso: string | null, tz: string, nowMs: number, timeForm
   const clock = formatClock(ms, tz, timeFormat);
   const date = localDateIso(ms, tz);
   const today = localDateIso(nowMs, tz);
-  const tomorrow = localDateIso(nowMs + 86_400_000, tz);
+  const tomorrow = addDays(today, 1);
   if (date === today) return `Today ${clock}`;
   if (date === tomorrow) return `Tomorrow ${clock}`;
   return `${WEEKDAYS[p.weekday]} ${p.day} ${MONTHS[p.month - 1]}, ${clock}`;
@@ -51,7 +51,7 @@ function AlertCard({ alert, tz, nowMs, timeFormat }: { alert: WeatherAlert; tz: 
         <SeverityBadge severity={alert.severity} />
         <span className="min-w-0 truncate text-[13px] text-white/60">{alert.sender}</span>
       </div>
-      <h3 className="mt-2 text-[18px] leading-tight font-semibold text-white">{alert.headline}</h3>
+      <h3 className="mt-2 text-[18px] leading-tight font-semibold text-white break-words">{alert.headline}</h3>
       {(eff || exp) && (
         <p className="mt-1.5 text-[14px] text-white/75 tabular-nums">
           {eff ? <span>Effective {eff}</span> : null}
@@ -60,15 +60,15 @@ function AlertCard({ alert, tz, nowMs, timeFormat }: { alert: WeatherAlert; tz: 
         </p>
       )}
       {alert.description && (
-        <p className="mt-3 text-[14px] leading-relaxed whitespace-pre-line text-white/85">{alert.description}</p>
+        <p className="mt-3 text-[14px] leading-relaxed whitespace-pre-line text-white/85 break-words">{alert.description}</p>
       )}
       {alert.instruction && (
         <div className="mt-3 rounded-[12px] bg-black/20 p-3">
-          <p className="text-[12px] font-semibold tracking-[0.03em] text-white/60 uppercase">Instructions</p>
-          <p className="mt-1 text-[14px] leading-relaxed whitespace-pre-line text-white/85">{alert.instruction}</p>
+          <p className="text-[12px] font-semibold tracking-[0.03em] text-white/65 uppercase">Instructions</p>
+          <p className="mt-1 text-[14px] leading-relaxed whitespace-pre-line text-white/85 break-words">{alert.instruction}</p>
         </div>
       )}
-      {alert.url && (
+      {alert.url && /^https?:\/\//i.test(alert.url) && (
         <a
           href={alert.url}
           target="_blank"
@@ -112,7 +112,7 @@ export function WarningSheet() {
           {alerts.map((a) => (
             <AlertCard key={a.id} alert={a} tz={tz} nowMs={nowMs} timeFormat={settings.units.timeFormat} />
           ))}
-          <p className="px-1 text-[12px] text-white/50">
+          <p className="px-1 text-[12px] text-white/62">
             Official alerts as issued. Times shown in {location?.name ?? 'the city'}&apos;s local time.
           </p>
         </div>

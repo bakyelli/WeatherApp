@@ -148,12 +148,12 @@ interface TexOpts {
   aspect: number;
 }
 
-function makeCloudTexture(size: number, o: TexOpts): string {
+function makeCloudCanvas(size: number, o: TexOpts): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
+  if (!ctx) return null;
   const img = ctx.createImageData(size, size);
   const d = img.data;
   for (let y = 0; y < size; y++) {
@@ -174,8 +174,38 @@ function makeCloudTexture(size: number, o: TexOpts): string {
     }
   }
   ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
+  return canvas;
 }
+
+/**
+ * Canvas → short `blob:` URL (so the ~60 KB PNG isn't repeated as a data URI in every element's
+ * inline mask-image — perf batch 2), falling back to a data URL.
+ */
+function canvasUrl(canvas: HTMLCanvasElement | null): Promise<string> {
+  if (!canvas) return Promise.resolve('');
+  return new Promise((resolve) => {
+    const fallback = () => {
+      try {
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve('');
+      }
+    };
+    if (typeof canvas.toBlob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      fallback();
+      return;
+    }
+    canvas.toBlob((blob) => (blob ? resolve(URL.createObjectURL(blob)) : fallback()), 'image/png');
+  });
+}
+
+/**
+ * 160 px tiles: the textures are stretched to 900×540 and softly blurred anyway, and 160² is
+ * ~2.5× cheaper than 256² (each tile is generated in its own idle callback, no long task).
+ */
+const TEX_SIZE = 160;
+const BILLOW_OPTS: TexOpts = { seed: 11, basePeriod: 3, octaves: 6, gain: 0.5, threshold: 0.45, softness: 0.24, warp: 0.12, power: 1, aspect: 1 };
+const WISP_OPTS: TexOpts = { seed: 29, basePeriod: 3, octaves: 5, gain: 0.6, threshold: 0.49, softness: 0.24, warp: 0.2, power: 1.3, aspect: 2 };
 
 /** Returns the cached textures without generating them. */
 export function peekCloudTextures(): CloudTextures | null {
@@ -185,9 +215,45 @@ export function peekCloudTextures(): CloudTextures | null {
 const texListeners = new Set<(t: CloudTextures | null) => void>();
 let texScheduled = false;
 
+type IdleWindow = Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number };
+function idle(fn: () => void, timeout: number): void {
+  const w = window as IdleWindow;
+  if (typeof w.requestIdleCallback === 'function') w.requestIdleCallback(fn, { timeout });
+  else window.setTimeout(fn, 32);
+}
+
+function scheduleTextures(): void {
+  if (texScheduled) return;
+  texScheduled = true;
+  const done = (t: CloudTextures) => {
+    cloudCache = t;
+    texListeners.forEach((fn) => fn(t));
+    texListeners.clear();
+  };
+  idle(() => {
+    let billowCanvas: HTMLCanvasElement | null = null;
+    try {
+      billowCanvas = makeCloudCanvas(TEX_SIZE, BILLOW_OPTS);
+    } catch {
+      /* ignore */
+    }
+    void canvasUrl(billowCanvas).then((billow) => {
+      idle(() => {
+        let wispCanvas: HTMLCanvasElement | null = null;
+        try {
+          wispCanvas = makeCloudCanvas(TEX_SIZE, WISP_OPTS);
+        } catch {
+          /* ignore */
+        }
+        void canvasUrl(wispCanvas).then((wisp) => done({ billow, wisp }));
+      }, 400);
+    });
+  }, 250);
+}
+
 /**
  * Shared cloud textures for components: returns null on the first paint, then generates them once
- * (in an idle callback, ~25 ms on desktop) and re-renders every subscriber.
+ * (two idle callbacks) and re-renders every subscriber.
  */
 export function useCloudTextures(): CloudTextures | null {
   const [tex, setTex] = useState<CloudTextures | null>(() => cloudCache);
@@ -198,57 +264,12 @@ export function useCloudTextures(): CloudTextures | null {
       return;
     }
     texListeners.add(setTex);
-    if (!texScheduled) {
-      texScheduled = true;
-      const run = () => {
-        const t = getCloudTextures();
-        texListeners.forEach((fn) => fn(t));
-        texListeners.clear();
-      };
-      const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number };
-      if (typeof w.requestIdleCallback === 'function') w.requestIdleCallback(run, { timeout: 250 });
-      else window.setTimeout(run, 32);
-    }
+    scheduleTextures();
     return () => {
       texListeners.delete(setTex);
     };
   }, [tex]);
   return tex;
-}
-
-/** Lazily generates (once) and returns the two shared cloud alpha textures. */
-export function getCloudTextures(): CloudTextures | null {
-  if (cloudCache) return cloudCache;
-  if (typeof document === 'undefined') return null;
-  try {
-    cloudCache = {
-      billow: makeCloudTexture(256, {
-        seed: 11,
-        basePeriod: 3,
-        octaves: 6,
-        gain: 0.5,
-        threshold: 0.45,
-        softness: 0.24,
-        warp: 0.12,
-        power: 1,
-        aspect: 1,
-      }),
-      wisp: makeCloudTexture(256, {
-        seed: 29,
-        basePeriod: 3,
-        octaves: 5,
-        gain: 0.6,
-        threshold: 0.49,
-        softness: 0.24,
-        warp: 0.2,
-        power: 1.3,
-        aspect: 2,
-      }),
-    };
-  } catch {
-    cloudCache = { billow: '', wisp: '' };
-  }
-  return cloudCache;
 }
 
 /** CSS mask declarations for a texture tile (+ optional vertical fade intersected). */
@@ -310,6 +331,12 @@ export function mixColor(c: string, target: string, t: number, alpha?: number): 
   const g = Math.round(a[1] + (b[1] - a[1]) * t);
   const bl = Math.round(a[2] + (b[2] - a[2]) * t);
   return `rgba(${r}, ${g}, ${bl}, ${alpha ?? a[3]})`;
+}
+
+/** Colour of the sky gradient at t ∈ [0, 1] (top → mid → bottom). */
+export function sampleSky(theme: SkyTheme, t: number): string {
+  const u = Math.min(1, Math.max(0, t));
+  return u < 0.5 ? mixColor(theme.top, theme.mid, u * 2) : mixColor(theme.mid, theme.bottom, (u - 0.5) * 2);
 }
 
 export function skyGradient(theme: SkyTheme): string {
@@ -401,9 +428,9 @@ function drawMoon(canvas: HTMLCanvasElement, phase: number, cssSize: number): vo
   ctx.putImageData(img, 0, 0);
 }
 
-/** Matches IMG_0090/0091: ~52px disc centred at (50% − 84px, safe-top + 10px), up-left of the city name. */
+/** Matches IMG_0090/0091: ~52px disc up-left of the city name, with clearance from top edge / iPhone status bar (F7.2). */
 const MOON_SIZE = 52;
-const MOON_TOP = 'max(4px, calc(var(--safe-top-pad, env(safe-area-inset-top, 0px)) - 16px))';
+const MOON_TOP = 'max(16px, calc(var(--safe-top-pad, 12px) - 6px))';
 const MOON_LEFT = 'calc(50% - 110px)';
 
 function Moon({ phase }: { phase: number }) {
@@ -472,26 +499,48 @@ const STARS: Star[] = (() => {
   return out;
 })();
 
+/**
+ * Stars in 3 twinkle groups: each group is ONE svg layer whose opacity animates on the
+ * compositor, so the sky costs 3 animations instead of 65 (65 per-star CSS animations forced a
+ * style recalc + animationiteration events every frame — perf batch 1).
+ */
+const STAR_GROUPS = [
+  { dur: 3.4, delay: 0 },
+  { dur: 4.9, delay: -1.7 },
+  { dur: 6.3, delay: -3.9 },
+];
+
 function Stars({ count }: { count: number }) {
+  const stars = STARS.slice(0, count);
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-      {STARS.slice(0, count).map((s, i) => (
-        <span
-          key={i}
+      {STAR_GROUPS.map((g, gi) => (
+        <svg
+          key={gi}
           className="wx-twinkle"
+          width="100%"
+          height="100%"
           style={{
             position: 'absolute',
-            left: `${s.left}%`,
-            top: `${s.top}%`,
-            width: s.size,
-            height: s.size,
-            borderRadius: '50%',
-            background: '#fff',
-            boxShadow: s.size > 1 ? '0 0 2px rgba(255,255,255,0.6)' : undefined,
+            inset: 0,
+            overflow: 'visible',
             opacity: 0.55,
-            animation: `wx-twinkle ${s.dur.toFixed(2)}s ease-in-out ${s.delay.toFixed(2)}s infinite alternate`,
+            animation: `wx-twinkle ${g.dur}s ease-in-out ${g.delay}s infinite alternate`,
           }}
-        />
+        >
+          {stars.map((s, i) =>
+            i % 3 === gi ? (
+              <circle
+                key={i}
+                cx={`${s.left.toFixed(2)}%`}
+                cy={`${s.top.toFixed(2)}%`}
+                r={s.size / 2}
+                fill="#fff"
+                fillOpacity={s.size > 1 ? 1 : 0.85}
+              />
+            ) : null,
+          )}
+        </svg>
       ))}
     </div>
   );
@@ -540,9 +589,11 @@ export function cloudPalette(theme: SkyTheme): CloudPalette {
   else if (sky === 'fog') k = 0.55;
   else k = 0.06;
   const darkness = sky === 'storm' ? 0.5 : sky === 'rain' ? 0.42 : night ? 0.45 : overcast ? 0.3 : 0.32;
+  // Fair-weather twilight clouds are bright lavender (IMG_0087 Mountain View card, fidelity F1).
+  const brightTwilight = twilight && !overcast;
   return {
-    base: mixColor(tint, mid, k),
-    baseOpacity: overcast ? 0.72 + 0.2 * density : 0.45 + 0.6 * density,
+    base: brightTwilight ? (tod === 'dawn' ? '#C9B6E4' : '#CDB2D8') : mixColor(tint, mid, k),
+    baseOpacity: brightTwilight ? Math.min(0.85, 0.6 + 0.3 * density) : overcast ? 0.72 + 0.2 * density : 0.45 + 0.6 * density,
     shadow: mixColor(mid, night ? '#05070d' : '#141a2a', darkness),
     shadowOpacity: sky === 'rain' || sky === 'storm' ? 0.8 : overcast ? 0.5 : twilight ? 0.42 : 0.32,
     wisp: mixColor(tint, mid, overcast && !twilight && !night ? Math.max(0.4, k - 0.2) : k * 0.6),
@@ -714,6 +765,15 @@ function SkyScene({ theme, moonPhase, tex }: { theme: SkyTheme; moonPhase: numbe
       {showMoon ? <Moon phase={moonPhase} /> : null}
       {tex ? <Clouds theme={theme} tex={tex} /> : null}
       {theme.fog ? <FogBands theme={theme} tex={tex} /> : null}
+      {theme.timeOfDay === 'day' && (theme.sky === 'partly_cloudy' || theme.sky === 'snow' || theme.sky === 'fog' || theme.sky === 'cloudy') ? (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'linear-gradient(to bottom, rgba(16,22,34,0.16), rgba(16,22,34,0) 28%)',
+          }}
+        />
+      ) : null}
       {theme.storm ? (
         <div
           style={{

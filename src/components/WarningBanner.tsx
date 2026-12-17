@@ -11,7 +11,7 @@ const SEVERITY_COLOR: Record<AlertSeverity, string> = {
 
 const SEVERITY_RANK: Record<AlertSeverity, number> = { advisory: 0, yellow: 1, orange: 2, red: 3 };
 
-function formatUntil(expiresAt: string | null, timeZone: string, hour12: boolean): string | null {
+function formatUntil(expiresAt: string | null, timeZone: string, hour12: boolean, nowMs: number): string | null {
   if (!expiresAt) return null;
   const ms = Date.parse(expiresAt);
   if (!Number.isFinite(ms)) return null;
@@ -26,7 +26,7 @@ function formatUntil(expiresAt: string | null, timeZone: string, hour12: boolean
     const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
     const time = hour12 ? `${get('hour')}:${get('minute')} ${get('dayPeriod')}`.trim() : `${get('hour')}:${get('minute')}`;
     const sameDay =
-      new Intl.DateTimeFormat('en-CA', { timeZone }).format(ms) === new Intl.DateTimeFormat('en-CA', { timeZone }).format(Date.now());
+      new Intl.DateTimeFormat('en-CA', { timeZone }).format(ms) === new Intl.DateTimeFormat('en-CA', { timeZone }).format(nowMs);
     return sameDay ? `Until ${time}` : `Until ${get('weekday')} ${time}`;
   } catch {
     return null;
@@ -37,6 +37,7 @@ interface WarningBannerProps {
   alerts: WeatherAlert[];
   timeZone: string;
   hour12: boolean;
+  nowMs?: number;
   onOpen: () => void;
 }
 
@@ -44,22 +45,27 @@ interface WarningBannerProps {
  * Official severe-weather banner (spec §5.1.2). Rendered ONLY when the alert feed returned
  * alerts — never fabricated.
  */
-export function WarningBanner({ alerts, timeZone, hour12, onOpen }: WarningBannerProps) {
+export function WarningBanner({ alerts, timeZone, hour12, nowMs = Date.now(), onOpen }: WarningBannerProps) {
   if (!alerts || alerts.length === 0) return null;
   const sorted = [...alerts].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
   const top = sorted[0];
   const color = SEVERITY_COLOR[top.severity] ?? '#FFD60A';
   const eyebrow = top.severity === 'advisory' ? 'WEATHER ADVISORY' : 'SEVERE WEATHER';
-  const until = formatUntil(top.expiresAt, timeZone, hour12);
+  const until = formatUntil(top.expiresAt, timeZone, hour12, nowMs);
   const sub = [until, top.sender].filter(Boolean).join(' · ');
   const more = sorted.length - 1;
+  // Prefer the crisp event name when NWS repeats the expiry inside a long headline (F4.6).
+  const title =
+    top.event && top.headline && top.headline.startsWith(top.event) && top.headline.length > 40
+      ? top.event
+      : top.headline || top.event;
 
   return (
     <button
       type="button"
       onClick={onOpen}
       className="weather-card relative mb-[10px] flex w-full items-center gap-3 overflow-hidden px-4 py-3 text-left"
-      aria-label={`${top.headline}. ${sub}${more > 0 ? `. ${more} more alerts` : ''}. Open details`}
+      aria-label={`${title}. ${sub}${more > 0 ? `. ${more} more alerts` : ''}. Open details`}
     >
       <span
         aria-hidden="true"
@@ -76,7 +82,7 @@ export function WarningBanner({ alerts, timeZone, hour12, onOpen }: WarningBanne
           <WarningTriangleIcon size={14} color={color} />
           <span>{eyebrow}</span>
         </div>
-        <div className="mt-1 truncate text-[17px] font-semibold leading-tight text-white">{top.headline || top.event}</div>
+        <div className="mt-1 truncate text-[17px] font-semibold leading-tight text-white">{title}</div>
         {(sub || more > 0) && (
           <div className="mt-0.5 truncate text-[14px] text-white/[0.72] tabular-nums">
             {sub}

@@ -232,6 +232,26 @@ const localListeners = {
   secrets: new Set<Listener>(),
 };
 
+/*
+ * Multi-tab sync for local preview mode: the `storage` event fires in every OTHER tab of this
+ * origin when a key changes, so a city added in one tab shows up in the others (cloud mode gets
+ * this from Firestore's multi-tab manager). `key === null` means localStorage.clear().
+ */
+let storageEventsBound = false;
+export function handleStorageEvent(key: string | null): void {
+  if (key === null || key === LOCAL_LOCATIONS_KEY) localListeners.locations.forEach((fn) => fn());
+  if (key === null || key === LOCAL_SETTINGS_KEY) localListeners.settings.forEach((fn) => fn());
+  if (key === null || key === LOCAL_SECRETS_KEY) localListeners.secrets.forEach((fn) => fn());
+}
+function bindStorageEvents(): void {
+  if (storageEventsBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  storageEventsBound = true;
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.storageArea && e.storageArea !== window.localStorage) return;
+    handleStorageEvent(e.key);
+  });
+}
+
 function readJson(key: string): unknown {
   try {
     const raw = window.localStorage.getItem(key);
@@ -282,20 +302,59 @@ async function fsHandle(): Promise<FirestoreHandle> {
   return p;
 }
 
+/** Delay before retry n (0-based) of a failed Firestore SDK load: 2 s, 5 s, 15 s, 30 s, 30 s… */
+export function firestoreRetryDelayMs(attempt: number): number {
+  return [2000, 5000, 15000][attempt] ?? 30000;
+}
+
 /**
  * Subscribes once the lazily-loaded Firestore SDK is ready; the returned unsubscribe works
- * synchronously even if called before the SDK has finished loading.
+ * synchronously even if called before the SDK has finished loading. If the SDK chunk fails to
+ * load (offline first launch, flaky network) `onError` is reported once (so the UI stops waiting)
+ * and the load is retried with backoff and immediately when the browser comes back online.
  */
 function lazySubscribe(start: (h: FirestoreHandle) => Unsubscribe, onError?: (err: Error) => void): Unsubscribe {
   let cancelled = false;
   let unsub: Unsubscribe | null = null;
-  fsHandle()
-    .then((h) => {
-      if (!cancelled) unsub = start(h);
-    })
-    .catch((err: unknown) => onError?.(err instanceof Error ? err : new Error(String(err))));
+  let attempt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let reported = false;
+
+  const onOnline = () => {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    tryStart();
+  };
+  const stopRetrying = () => {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
+  };
+
+  function tryStart(): void {
+    if (cancelled) return;
+    fsHandle()
+      .then((h) => {
+        if (cancelled) return;
+        stopRetrying();
+        unsub = start(h);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (!reported) {
+          reported = true;
+          onError?.(err instanceof Error ? err : new Error(String(err)));
+        }
+        if (!isFirebaseConfigured) return;
+        if (attempt === 0 && typeof window !== 'undefined') window.addEventListener('online', onOnline);
+        retryTimer = setTimeout(tryStart, firestoreRetryDelayMs(attempt++));
+      });
+  }
+
+  tryStart();
   return () => {
     cancelled = true;
+    stopRetrying();
     unsub?.();
   };
 }
@@ -359,6 +418,7 @@ export function subscribeLocations(
   if (isLocal()) {
     const emit = () => onData(readLocalLocations());
     emit();
+    bindStorageEvents();
     localListeners.locations.add(emit);
     return () => {
       localListeners.locations.delete(emit);
@@ -430,6 +490,7 @@ export function subscribeSettings(
   if (isLocal()) {
     const emit = () => onData(readLocalSettings(), readJson(LOCAL_SETTINGS_KEY) !== null);
     emit();
+    bindStorageEvents();
     localListeners.settings.add(emit);
     return () => {
       localListeners.settings.delete(emit);
@@ -473,6 +534,7 @@ export function subscribeSecrets(uid: string, onData: (secrets: ProviderSecrets)
   if (isLocal()) {
     const emit = () => onData(readLocalSecrets());
     emit();
+    bindStorageEvents();
     localListeners.secrets.add(emit);
     return () => {
       localListeners.secrets.delete(emit);

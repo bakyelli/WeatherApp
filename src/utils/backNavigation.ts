@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 
 const STATE_KEY = '__weatherBackDepth';
+/** Give up waiting for the popstate of a programmatic history.go() after this long. */
+const POP_FALLBACK_MS = 600;
 
 export interface HistoryLike {
   readonly state: unknown;
@@ -51,6 +53,7 @@ export class BackNavigationController {
   private historyDepth = 0;
   private pendingProgrammaticPops = 0;
   private syncScheduled = false;
+  private popFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly popListener: (ev: { state: unknown }) => void;
 
   constructor(win: WindowLike) {
@@ -69,6 +72,7 @@ export class BackNavigationController {
 
   destroy(): void {
     this.win.removeEventListener('popstate', this.popListener);
+    this.clearPopFallback();
     this.stack = [];
   }
 
@@ -104,6 +108,9 @@ export class BackNavigationController {
 
   /** Exposed for deterministic unit testing; normally triggered via microtask. */
   syncHistoryNow(): void {
+    // A programmatic history.go() is still in flight: pushing now would race the traversal
+    // (WebKit lands it on the freshly pushed entry). handlePopState reconciles once it lands.
+    if (this.pendingProgrammaticPops > 0) return;
     const targetDepth = this.stack.length;
     if (targetDepth > this.historyDepth) {
       for (let d = this.historyDepth + 1; d <= targetDepth; d++) {
@@ -120,10 +127,28 @@ export class BackNavigationController {
       this.pendingProgrammaticPops += 1;
       try {
         this.win.history.go(-delta);
+        this.armPopFallback();
       } catch {
         this.pendingProgrammaticPops = Math.max(0, this.pendingProgrammaticPops - 1);
       }
     }
+  }
+
+  /** If popstate never arrives (some WebViews), resync from the real history state. */
+  private armPopFallback(): void {
+    this.clearPopFallback();
+    this.popFallbackTimer = setTimeout(() => {
+      this.popFallbackTimer = null;
+      if (this.pendingProgrammaticPops === 0) return;
+      this.pendingProgrammaticPops = 0;
+      this.historyDepth = readDepth(this.win.history.state);
+      if (this.stack.length !== this.historyDepth) this.scheduleSync();
+    }, POP_FALLBACK_MS);
+  }
+
+  private clearPopFallback(): void {
+    if (this.popFallbackTimer !== null) clearTimeout(this.popFallbackTimer);
+    this.popFallbackTimer = null;
   }
 
   private handlePopState(state: unknown): void {
@@ -131,6 +156,7 @@ export class BackNavigationController {
 
     if (this.pendingProgrammaticPops > 0) {
       this.pendingProgrammaticPops -= 1;
+      if (this.pendingProgrammaticPops === 0) this.clearPopFallback();
       this.historyDepth = newDepth;
       // Reconcile if React state changed again while the programmatic pop was in flight.
       if (this.stack.length !== this.historyDepth) {

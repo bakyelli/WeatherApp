@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ClipboardCopy, Cloud, HardDrive, LogOut, RefreshCw, RotateCw, Sparkles, Trash2, UserRound } from 'lucide-react';
 import type { ProviderMeta } from '../types';
 import { useApp } from '../state/AppContext';
@@ -56,6 +56,18 @@ export function ReportIssueSheet() {
   const [copied, setCopied] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [userPhotoUrl]);
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current != null) window.clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
 
   /** Safe diagnostic JSON — contains ZERO API keys, tokens or emails. */
   const buildReport = () => {
@@ -150,7 +162,8 @@ export function ReportIssueSheet() {
     const ok = await copyText(JSON.stringify(buildReport(), null, 2));
     if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2200);
+      if (copiedTimerRef.current != null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 2200);
       showToast('Diagnostic report copied');
     } else {
       showToast("Couldn't access the clipboard");
@@ -171,15 +184,14 @@ export function ReportIssueSheet() {
     <Sheet open={open} onClose={closeSheet} title="Report an Issue">
       <Section title="What looks wrong?">
         <div className="p-3">
-          <div role="radiogroup" aria-label="Issue category" className="flex flex-wrap gap-2">
+          <div role="group" aria-label="Issue category" className="flex flex-wrap gap-2">
             {CATEGORIES.map((c) => {
               const active = category === c;
               return (
                 <button
                   key={c}
                   type="button"
-                  role="radio"
-                  aria-checked={active}
+                  aria-pressed={active}
                   onClick={() => setCategory(active ? null : c)}
                   className={`h-9 rounded-full px-3.5 text-[14px] font-semibold transition-colors ${
                     active ? 'bg-white text-[#1C2430]' : 'bg-white/12 text-white/88 hover:bg-white/18'
@@ -206,7 +218,7 @@ export function ReportIssueSheet() {
             {copied ? <Check size={17} aria-hidden="true" /> : <ClipboardCopy size={17} aria-hidden="true" />}
             {copied ? 'Copied' : 'Copy diagnostic report'}
           </GlassButton>
-          <p className="mt-2 text-[12px] leading-snug text-white/52">
+          <p className="mt-2 text-[12px] leading-snug text-white/62">
             Includes app version, device, settings, cities and the active forecast summary. Never includes API keys,
             tokens or your email.
           </p>

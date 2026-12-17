@@ -135,7 +135,11 @@ function ApiKeyCard({ provider, secrets, testLocation, tempUnit, storageLabel, o
           id={inputId}
           type={reveal ? 'text' : 'password'}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          maxLength={250}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (result) setResult(null);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void save();
           }}
@@ -166,6 +170,7 @@ function ApiKeyCard({ provider, secrets, testLocation, tempUnit, storageLabel, o
         </GlassButton>
         {saved && (
           <GlassButton variant="danger" onClick={() => void remove()} disabled={busy != null} className="h-9 px-4">
+            {busy === 'remove' ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : null}
             Remove
           </GlassButton>
         )}
@@ -178,8 +183,8 @@ function ApiKeyCard({ provider, secrets, testLocation, tempUnit, storageLabel, o
           </span>
         )}
       </p>
-      {QUOTA_TIPS[provider.id] && <p className="mt-2.5 text-[12px] leading-snug text-white/58">{QUOTA_TIPS[provider.id]}</p>}
-      <p className="mt-1.5 text-[12px] leading-snug text-white/45">Stored in {storageLabel}.</p>
+      {QUOTA_TIPS[provider.id] && <p className="mt-2.5 text-[12px] leading-snug text-white/65">{QUOTA_TIPS[provider.id]}</p>}
+      <p className="mt-1.5 text-[12px] leading-snug text-white/60">Stored in {storageLabel}.</p>
     </div>
   );
 }
@@ -233,6 +238,10 @@ export function DataSourceSheet() {
 
   const hasKey = (p: ProviderMeta) => !p.secretKey || Boolean(secrets[p.secretKey]?.trim());
 
+  /** Cities that override the global source (shown so overrides are never forgotten). */
+  const overrides = useMemo(() => locations.filter((l) => l.providerOverride != null), [locations]);
+  const overrideNamesFor = (id: WeatherProviderId) => overrides.filter((l) => l.providerOverride === id).map((l) => l.name);
+
   const select = (p: ProviderMeta) => {
     if (isCity) {
       setProviderOverride(cityLocation.id, p.id);
@@ -263,7 +272,7 @@ export function DataSourceSheet() {
         <div className="mt-1">
           <Segmented<'global' | 'city'> ariaLabel="Data source scope" value={scope} options={scopeOptions} onChange={setScope} />
           {!isCity && cityLocation?.providerOverride && (
-            <p className="mt-2 px-1 text-[12px] text-white/58">
+            <p className="mt-2 px-1 text-[12px] text-white/65">
               {cityLocation.name} currently uses {getProviderMeta(cityLocation.providerOverride).name} (city override).
             </p>
           )}
@@ -284,6 +293,42 @@ export function DataSourceSheet() {
             </span>
             {selectedId == null && <Check size={20} className="shrink-0 text-[#0A84FF]" strokeWidth={2.6} aria-label="Selected" />}
           </button>
+        </Section>
+      )}
+
+      {!isCity && overrides.length > 0 && (
+        <Section
+          title="City Overrides"
+          footer={`${overrides.length === 1 ? 'This city ignores' : 'These cities ignore'} the global default below. Tap a city to change it.`}
+        >
+          {overrides.map((l, idx) => (
+            <div key={l.id} className="relative flex items-stretch">
+              {idx > 0 && <span aria-hidden="true" className="absolute inset-x-4 top-0 h-px bg-white/10" />}
+              <button
+                type="button"
+                onClick={() => openSheet({ kind: 'dataSource', locationId: l.id })}
+                aria-label={`${l.name} uses ${getProviderMeta(l.providerOverride!).name}. Change`}
+                className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left hover:bg-white/[0.04]"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[16px] text-white">{l.name}</span>
+                  <span className="mt-0.5 block truncate text-[13px] text-white/60">{getProviderMeta(l.providerOverride!).name}</span>
+                </span>
+                <ChevronRight size={18} className="shrink-0 text-white/45" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProviderOverride(l.id, null);
+                  showToast(`${l.name} now uses the global default`);
+                }}
+                aria-label={`Reset ${l.name} to the global default`}
+                className="shrink-0 px-4 text-[14px] font-semibold text-[#7FE3FF] hover:bg-white/[0.04]"
+              >
+                Reset
+              </button>
+            </div>
+          ))}
         </Section>
       )}
 
@@ -316,6 +361,16 @@ export function DataSourceSheet() {
                         <Pill tone="accent">{p.horizonLabel}</Pill>
                         <Pill tone={statusTone(p)}>{p.status}</Pill>
                         {p.group === 'byok' && keyed && <Pill tone="free">Key saved</Pill>}
+                        {!isCity &&
+                          (() => {
+                            const names = overrideNamesFor(p.id);
+                            if (!names.length) return null;
+                            return (
+                              <Pill tone="neutral" className="max-w-full overflow-hidden">
+                                <span className="truncate">{names.length === 1 ? names[0] : `${names.length} cities`}</span>
+                              </Pill>
+                            );
+                          })()}
                       </span>
                     </span>
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center self-center">
@@ -391,8 +446,8 @@ export function DataSourceSheet() {
           className="mt-5 h-12 w-full"
           onClick={() => openSheet({ kind: 'compare', locationId: compareLocation.id })}
         >
-          <Scale size={18} aria-hidden="true" />
-          Compare Models for {compareLocation.name}
+          <Scale size={18} className="shrink-0" aria-hidden="true" />
+          <span className="truncate">Compare Models for {compareLocation.name}</span>
         </GlassButton>
       )}
     </Sheet>

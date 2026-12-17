@@ -16,6 +16,8 @@ import {
 } from '../services/cache';
 import { fetchForecast, isRateLimitedProvider } from '../services/weather';
 import { fetchOpenMeteoBatch, isOpenMeteoProvider } from '../services/weather/openMeteo';
+import { HttpError, backoffDelayMs, isAbortError } from '../services/http';
+import { rollForecastToNow } from '../utils/rollover';
 
 export interface UseForecastsArgs {
   locations: AppLocation[];
@@ -50,7 +52,28 @@ function errorMessage(e: unknown): string {
   return String(e);
 }
 
-const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
+const isAbort = isAbortError;
+
+interface FailureState {
+  failures: number;
+  until: number; // epoch ms before which automatic retries are skipped
+  error: unknown;
+}
+
+/** Records one more consecutive failure for a key and returns the new backoff state. */
+export function nextFailureState(prev: FailureState | undefined, error: unknown, now = Date.now()): FailureState {
+  const failures = (prev?.failures ?? 0) + 1;
+  return { failures, until: now + backoffDelayMs(error, failures), error };
+}
+
+/** Whether an attempt for a key may run now (`force` = user pull-to-refresh / retry button). */
+export function mayAttempt(state: FailureState | undefined, force: boolean, now = Date.now()): boolean {
+  if (!state || now >= state.until) return true;
+  if (!force) return false;
+  // A manual refresh bypasses exponential backoff, but never an explicit rate limit window.
+  const e = state.error;
+  return !(e instanceof HttpError && (e.status === 429 || e.retryAfterMs != null));
+}
 
 export function useForecasts({ locations, settings, secrets, activeLocationId }: UseForecastsArgs): UseForecastsResult {
   const keyOf = useCallback(
@@ -70,6 +93,8 @@ export function useForecasts({ locations, settings, secrets, activeLocationId }:
     return out;
   });
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // Connectivity: shown immediately (fresh cache + offline reload, mid-session disconnects).
+  const [isOffline, setIsOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
 
   const locsRef = useRef(locations);
   locsRef.current = locations;
@@ -106,6 +131,7 @@ export function useForecasts({ locations, settings, secrets, activeLocationId }:
   }, [locations, settings]);
 
   const applyResult = useCallback((loc: AppLocation, key: string, f: NormalizedForecast) => {
+    failuresRef.current.delete(key);
     if (entryKeys.current.get(loc.id) !== key) return; // provider/location changed meanwhile
     setForecasts((prev) => {
       const old = prev[loc.id]?.forecast;
@@ -117,18 +143,56 @@ export function useForecasts({ locations, settings, secrets, activeLocationId }:
     });
   }, []);
 
+  // ---- per-key failure backoff (429/503/network): exponential 30 s → 15 min, Retry-After honoured
+  const failuresRef = useRef(new Map<string, FailureState>());
+
+  /**
+   * Runs once per upstream request (inside `dedupe`, so concurrent callers — DetailPage's
+   * ensureForecast + revalidateAll — can't double-count a failure): cache on success, backoff on error.
+   */
+  const track = useCallback((pid: WeatherProviderId, loc: AppLocation, key: string, p: Promise<NormalizedForecast>) =>
+    p.then(
+      (f) => {
+        writeCache(pid, loc.lat, loc.lon, f);
+        failuresRef.current.delete(key);
+        return f;
+      },
+      (e: unknown) => {
+        if (!isAbort(e)) failuresRef.current.set(key, nextFailureState(failuresRef.current.get(key), e));
+        throw e;
+      },
+    ), []);
+
   const applyError = useCallback((loc: AppLocation, key: string, e: unknown) => {
-    if (isAbort(e) || entryKeys.current.get(loc.id) !== key) return;
+    if (isAbort(e)) return;
+    if (entryKeys.current.get(loc.id) !== key) return;
+    // "Offline" only for real connectivity failures; an HTTP error with cached data just keeps the
+    // cached forecast (its "Updated …" age stays honest).
+    const offline = (typeof navigator !== 'undefined' && navigator.onLine === false) || !(e instanceof HttpError);
     setForecasts((prev) => {
       const old = prev[loc.id];
       return {
         ...prev,
         [loc.id]: old?.forecast
-          ? { ...old, status: 'ready', error: errorMessage(e), offline: true }
+          ? { ...old, status: 'ready', error: errorMessage(e), offline }
           : { forecast: null, status: 'error', error: errorMessage(e), offline: typeof navigator !== 'undefined' && navigator.onLine === false },
       };
     });
   }, []);
+
+  // ---- abort everything in flight when the hook unmounts (sign-out, StrictMode remount)
+  const ctrlRef = useRef<AbortController | null>(null);
+  const getSignal = useCallback((): AbortSignal => {
+    if (!ctrlRef.current || ctrlRef.current.signal.aborted) ctrlRef.current = new AbortController();
+    return ctrlRef.current.signal;
+  }, []);
+  useEffect(
+    () => () => {
+      ctrlRef.current?.abort();
+      ctrlRef.current = null;
+    },
+    [],
+  );
 
   const markLoading = useCallback((id: string) => {
     setForecasts((prev) => {
@@ -157,35 +221,55 @@ export function useForecasts({ locations, settings, secrets, activeLocationId }:
     }
     for (const [pid, allLocs] of groups) {
       // skip locations whose summary is already in flight (no duplicate upstream request)
-      const locs = allLocs.filter((l) => !isInFlight(`${cacheKey(pid, l.lat, l.lon)}|summary`));
+      // (and those whose full forecast is in flight — it carries everything a summary would)
+      const locs = allLocs.filter((l) => {
+        const k = cacheKey(pid, l.lat, l.lon);
+        return !isInFlight(`${k}|summary`) && !isInFlight(`${k}|full`);
+      });
       if (!locs.length) continue;
-      const batch = fetchOpenMeteoBatch(locs, pid, { detail: 'summary' });
+      const signal = getSignal();
+      const batch = fetchOpenMeteoBatch(locs, pid, { detail: 'summary', signal });
       batch.catch(() => {});
       locs.forEach((loc, i) => {
         const key = cacheKey(pid, loc.lat, loc.lon);
-        dedupe(`${key}|summary`, async () => {
-          const [all, alerts] = await Promise.all([batch, fetchAlertsFor(loc).catch(() => null)]);
-          // alert fetch failed → keep last known alerts rather than silently dropping them
-          const kept = alerts ?? bestCached(pid, loc.lat, loc.lon)?.forecast.alerts ?? [];
-          return { ...all[i], alerts: kept };
-        })
-          .then((f) => {
-            writeCache(pid, loc.lat, loc.lon, f);
-            applyResult(loc, key, f);
-          })
+        dedupe(
+          `${key}|summary`,
+          () =>
+            track(
+              pid,
+              loc,
+              key,
+              (async () => {
+                const [all, alerts] = await Promise.all([batch, fetchAlertsFor(loc, signal).catch(() => null)]);
+                // alert fetch failed → keep last known alerts rather than silently dropping them
+                const kept = alerts ?? bestCached(pid, loc.lat, loc.lon)?.forecast.alerts ?? [];
+                return { ...all[i], alerts: kept };
+              })(),
+            ),
+          signal,
+        )
+          .then((f) => applyResult(loc, key, f))
           .catch((e) => applyError(loc, key, e));
       });
     }
-  }, [applyError, applyResult]);
+  }, [applyError, applyResult, getSignal, track]);
 
   const runFetch = useCallback(
     (loc: AppLocation, detail: 'summary' | 'full', force: boolean): Promise<void> => {
       const pid = providerForLocation(loc, settingsRef.current);
       const key = cacheKey(pid, loc.lat, loc.lon);
+      const failure = failuresRef.current.get(key);
+      if (!mayAttempt(failure, force)) {
+        // backing off: keep showing whatever we have (cached fallback) and surface the last error
+        if (force && failure) applyError(loc, key, failure.error);
+        return Promise.resolve();
+      }
       if (!force) {
         const { full, summary } = readCache(pid, loc.lat, loc.lon);
         if (full && isFresh(full.savedAt)) return Promise.resolve();
         if (detail === 'summary' && summary && isFresh(summary.savedAt)) return Promise.resolve();
+        // a full forecast already on its way supersedes any summary request
+        if (detail === 'summary' && isInFlight(`${key}|full`)) return Promise.resolve();
         // Rate-limited BYOK providers: never poll non-active cities while any usable cache exists.
         if (isRateLimitedProvider(pid) && loc.id !== activeRef.current && (full || summary)) return Promise.resolve();
       }
@@ -195,16 +279,16 @@ export function useForecasts({ locations, settings, secrets, activeLocationId }:
         if (!summaryTimer.current) summaryTimer.current = setTimeout(flushSummaries, 0);
         return Promise.resolve();
       }
-      return dedupe(`${key}|full`, () =>
-        fetchForecast(loc, pid, { detail: 'full', secrets: secretsRef.current }),
+      const signal = getSignal();
+      return dedupe(
+        `${key}|full`,
+        () => track(pid, loc, key, fetchForecast(loc, pid, { detail: 'full', secrets: secretsRef.current, signal })),
+        signal,
       )
-        .then((f) => {
-          writeCache(pid, loc.lat, loc.lon, f);
-          applyResult(loc, key, f);
-        })
+        .then((f) => applyResult(loc, key, f))
         .catch((e) => applyError(loc, key, e));
     },
-    [applyError, applyResult, flushSummaries, markLoading],
+    [applyError, applyResult, flushSummaries, getSignal, markLoading, track],
   );
 
   const ensureForecast = useCallback(
@@ -291,17 +375,25 @@ export function useForecasts({ locations, settings, secrets, activeLocationId }:
         stop();
       }
     };
-    const onOnline = () => revalidateAll();
+    const onOnline = () => {
+      setIsOffline(false);
+      // connectivity is back: network-failure backoffs no longer apply (HTTP 429/5xx windows stay)
+      for (const [k, st] of failuresRef.current) if (!(st.error instanceof HttpError)) failuresRef.current.delete(k);
+      revalidateAll();
+    };
+    const onOffline = () => setIsOffline(true);
     if (typeof document !== 'undefined') {
       if (document.visibilityState === 'visible') start();
       document.addEventListener('visibilitychange', onVis);
       window.addEventListener('online', onOnline);
+      window.addEventListener('offline', onOffline);
     }
     return () => {
       stop();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVis);
         window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
       }
     };
   }, [revalidateAll]);
@@ -321,5 +413,33 @@ export function useForecasts({ locations, settings, secrets, activeLocationId }:
     });
   }, [locations]);
 
-  return { forecasts, ensureForecast, refresh, nowMs, clearCache };
+  // Day rollover: after the city's local midnight a cached/SWR forecast's first daily row is
+  // "yesterday" until revalidation (or all day offline) — expose a rolled view so every consumer's
+  // daily[0] is the city-local today. Identity-preserving to keep memoized cards cheap.
+  const rolledRef = useRef(new WeakMap<ForecastEntry, { sig: string; entry: ForecastEntry }>());
+  const viewForecasts = useMemo(() => {
+    let changed = false;
+    const out: Record<string, ForecastEntry> = {};
+    for (const [id, e] of Object.entries(forecasts)) {
+      const f = e.forecast;
+      const rolled = f ? rollForecastToNow(f, nowMs) : f;
+      const offline = e.offline || (isOffline && !!f);
+      if (!f || !rolled || (rolled === f && offline === e.offline)) {
+        out[id] = e;
+        continue;
+      }
+      changed = true;
+      const sig = `${rolled.daily[0]?.date ?? ''}|${rolled.alerts.length}|${offline}`;
+      const hit = rolledRef.current.get(e);
+      if (hit && hit.sig === sig) out[id] = hit.entry;
+      else {
+        const entry = { ...e, forecast: rolled, offline };
+        rolledRef.current.set(e, { sig, entry });
+        out[id] = entry;
+      }
+    }
+    return changed ? out : forecasts;
+  }, [forecasts, nowMs, isOffline]);
+
+  return { forecasts: viewForecasts, ensureForecast, refresh, nowMs, clearCache };
 }

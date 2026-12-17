@@ -10,6 +10,7 @@ import {
   hashString,
   maskStyle,
   sameSkyTheme,
+  sampleSky,
   seededRandom,
   skyGradient,
   useCloudTextures,
@@ -95,7 +96,14 @@ function CityCardSkyImpl({ theme, seed = '' }: CityCardSkyProps) {
 
   return (
     <div aria-hidden style={{ ...fill, overflow: 'hidden', borderRadius: 'inherit', background: theme.top }}>
-      <div style={{ ...fill, background: skyGradient(theme) }} />
+      {/* Cards show the middle band of the sky; at night that keeps the post-sunset warm
+          residual out of the card (IMG_0087 Izmir/Istanbul are flat indigo). */}
+      <div
+        style={{
+          ...fill,
+          background: night ? `linear-gradient(180deg, ${sampleSky(theme, 0.4)}, ${sampleSky(theme, 0.62)})` : skyGradient(theme),
+        }}
+      />
 
       {theme.timeOfDay === 'dawn' || theme.timeOfDay === 'dusk' ? (
         <div

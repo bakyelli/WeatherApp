@@ -1,6 +1,9 @@
 // Dynamic sky palette (SPEC §4.4) → SkyTheme consumed by SkyBackground / CityCardSky / theme-color.
 import type { NormalizedForecast, SkyCondition, SkyTheme, TimeOfDay } from '../types';
-import { getTimeOfDay } from './sunMoon';
+import { DUSK_AFTER, eventMinutes, getTimeOfDay } from './sunMoon';
+
+const CLOUDY_DUSK_BEFORE = 10;
+const CLOUDY_DAWN_AFTER = 15;
 import { localNowIso, minutesOfDay } from './time';
 
 export interface SkyPalette {
@@ -10,12 +13,14 @@ export interface SkyPalette {
   cardTint: string;
 }
 
+// Bright daytime scenes (clear / partly / snow / fog day) use deeper card tints for white-text
+// contrast (perf #107: ~3.7:1 → ~4.2:1); cloudy_day stays matched to IMG_0088.
 export const SKY_PALETTES: Record<string, SkyPalette> = {
-  clear_day: { top: '#3B7CC4', mid: '#5F99CF', bottom: '#7DAED6', cardTint: 'rgba(38, 92, 152, 0.36)' },
+  clear_day: { top: '#3B7CC4', mid: '#5F99CF', bottom: '#7DAED6', cardTint: 'rgba(30, 80, 140, 0.46)' },
   clear_dawn: { top: '#43568C', mid: '#7A6A94', bottom: '#C78A89', cardTint: 'rgba(62, 54, 96, 0.36)' },
   clear_dusk: { top: '#2D4578', mid: '#695985', bottom: '#BA777A', cardTint: 'rgba(48, 46, 86, 0.38)' },
   clear_night: { top: '#192943', mid: '#202D4A', bottom: '#383C58', cardTint: 'rgba(30, 38, 72, 0.48)' },
-  partly_cloudy_day: { top: '#4B7FB3', mid: '#6D97BF', bottom: '#84A4C2', cardTint: 'rgba(48, 86, 128, 0.38)' },
+  partly_cloudy_day: { top: '#4B7FB3', mid: '#6D97BF', bottom: '#84A4C2', cardTint: 'rgba(40, 76, 118, 0.46)' },
   partly_cloudy_dawn: { top: '#536394', mid: '#6D6799', bottom: '#B67A86', cardTint: 'rgba(74, 62, 108, 0.34)' },
   partly_cloudy_dusk: { top: '#3E4E7A', mid: '#685B82', bottom: '#A66E7C', cardTint: 'rgba(58, 50, 88, 0.38)' },
   partly_cloudy_night: { top: '#1C2740', mid: '#27324F', bottom: '#3D4059', cardTint: 'rgba(32, 40, 70, 0.48)' },
@@ -26,9 +31,9 @@ export const SKY_PALETTES: Record<string, SkyPalette> = {
   rain_day: { top: '#5B6676', mid: '#667182', bottom: '#4B596B', cardTint: 'rgba(42, 52, 68, 0.50)' },
   rain_night: { top: '#1D2433', mid: '#273142', bottom: '#2F3B4D', cardTint: 'rgba(22, 28, 42, 0.54)' },
   storm_any: { top: '#2A3140', mid: '#353D4F', bottom: '#232A38', cardTint: 'rgba(24, 28, 40, 0.56)' },
-  snow_day: { top: '#6F7D91', mid: '#8B98AB', bottom: '#7B899C', cardTint: 'rgba(58, 70, 88, 0.46)' },
+  snow_day: { top: '#6F7D91', mid: '#8B98AB', bottom: '#7B899C', cardTint: 'rgba(52, 64, 84, 0.52)' },
   snow_night: { top: '#273245', mid: '#364257', bottom: '#414D63', cardTint: 'rgba(30, 38, 54, 0.50)' },
-  fog_day: { top: '#858E99', mid: '#969EA8', bottom: '#7D8691', cardTint: 'rgba(66, 74, 86, 0.48)' },
+  fog_day: { top: '#858E99', mid: '#969EA8', bottom: '#7D8691', cardTint: 'rgba(58, 66, 80, 0.54)' },
   fog_night: { top: '#313845', mid: '#3C4452', bottom: '#464E5C', cardTint: 'rgba(34, 40, 52, 0.52)' },
   // Neutral slate used while no forecast is available yet.
   loading: { top: '#1E2636', mid: '#283245', bottom: '#323C50', cardTint: 'rgba(30, 38, 54, 0.50)' },
@@ -101,19 +106,26 @@ export function skyThemeFor(sky: SkyCondition, tod: TimeOfDay, extras: SkyThemeE
   const pal = SKY_PALETTES[key] ?? SKY_PALETTES.cloudy_day;
   let bottom = pal.bottom;
   // IMG_0090: warm residual glow at the bottom of clear night skies within 2h of sunset.
-  if (key === 'clear_night' && extras.minutesAfterSunset != null && extras.minutesAfterSunset >= 0 && extras.minutesAfterSunset <= 120) {
-    bottom = '#4B4860';
+  let top = pal.top;
+  let mid = pal.mid;
+  const residual =
+    key === 'clear_night' && extras.minutesAfterSunset != null && extras.minutesAfterSunset >= 0 && extras.minutesAfterSunset <= 120;
+  if (residual) {
+    // sampled from IMG_0090 (top #192844 · 43% #313959 · 65% #464560 · bottom #6A5868)
+    top = '#192844';
+    mid = '#3A3F5C';
+    bottom = '#6A5868';
   }
   const night = tod === 'night';
   const cloudyish = sky === 'clear' || sky === 'partly_cloudy';
   return {
-    key: bottom !== pal.bottom ? `${key}_residual` : key,
-    top: pal.top,
-    mid: pal.mid,
+    key: residual ? `${key}_residual` : key,
+    top,
+    mid,
     bottom,
     cardTint: pal.cardTint,
-    cardTintSolid: compositeTint(pal.cardTint, pal.mid),
-    themeColor: pal.top,
+    cardTintSolid: compositeTint(pal.cardTint, mid),
+    themeColor: top,
     timeOfDay: tod,
     sky,
     intensity: extras.intensity ?? 'moderate',
@@ -150,13 +162,21 @@ function intensityFor(code: number, precipMm: number): 'light' | 'moderate' | 'h
 /** Sky theme for a city's forecast at an instant (timezone-safe). */
 export function getSkyTheme(forecast: NormalizedForecast | null, nowMs: number): SkyTheme {
   if (!forecast) return LOADING_THEME;
-  const tod = getTimeOfDay(nowMs, forecast);
+  let tod = getTimeOfDay(nowMs, forecast);
   const cur = forecast.current;
   let minutesAfterSunset: number | null = null;
   const today = localNowIso(nowMs, forecast.timezone);
+  const nowMin = minutesOfDay(today);
   const day = forecast.daily.find((d) => d.date === today.slice(0, 10));
   if (day?.sunset) {
-    minutesAfterSunset = minutesOfDay(today) - minutesOfDay(day.sunset) - 45;
+    // residual glow starts when the dusk window ends
+    minutesAfterSunset = nowMin - eventMinutes(day.sunset, day.date) - DUSK_AFTER;
+  }
+  // Overcast skies stay neutral grey until the sun is nearly down / soon after it is up
+  // (IMG_0087/0088: Herrliberg cloudy 16 min before sunset is grey, not mauve).
+  if (cur.skyCondition === 'cloudy' && day?.sunrise && day?.sunset) {
+    if (tod === 'dusk' && nowMin < eventMinutes(day.sunset, day.date) - CLOUDY_DUSK_BEFORE) tod = 'day';
+    if (tod === 'dawn' && nowMin > eventMinutes(day.sunrise, day.date) + CLOUDY_DAWN_AFTER) tod = 'day';
   }
   return skyThemeFor(cur.skyCondition, tod, {
     intensity: intensityFor(cur.weatherCode, cur.precipMm),

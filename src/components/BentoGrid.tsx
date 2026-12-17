@@ -1,11 +1,15 @@
 import { memo, useId, useMemo, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Droplets, Equal, Eye, Gauge, Leaf, Sun, Sunrise, Sunset, Thermometer, Wind } from 'lucide-react';
+import { ArrowDown, ArrowUp, Droplets, Equal, Eye, Gauge, Leaf, Moon, Sun, Sunrise, Sunset, Thermometer, Umbrella, Wind } from 'lucide-react';
 import type { NormalizedForecast, UnitPreferences } from '../types';
-import { currentHourIndex } from '../utils/sunMoon';
+import { currentHourIndex, lunarPhase } from '../utils/sunMoon';
 import { formatLocalIsoTime, localNowIso, minutesOfDay } from '../utils/time';
+import { moonInfo, moonPhaseName, type MoonInfo } from '../utils/moon';
+import { precipOutlook, precipTotals } from '../utils/outlook';
+import { MoonPhaseGlyph } from './icons/WeatherIcons';
 import {
   compassLabel,
   distanceUnitLabel,
+  formatPrecipTotal,
   pressureUnitLabel,
   toDisplayDistance,
   toDisplayPressure,
@@ -21,9 +25,21 @@ interface BentoGridProps {
   countryCode?: string;
 }
 
-function Tile({ icon, title, children, label }: { icon: ReactNode; title: string; children: ReactNode; label?: string }) {
+function Tile({
+  icon,
+  title,
+  children,
+  label,
+  className = '',
+}: {
+  icon: ReactNode;
+  title: string;
+  children: ReactNode;
+  label?: string;
+  className?: string;
+}) {
   return (
-    <section className="weather-card flex min-h-[152px] min-w-0 flex-col px-4 py-3.5" aria-label={label ?? title}>
+    <section className={`weather-card flex min-h-[152px] min-w-0 flex-col px-4 py-3.5 ${className}`} aria-label={label ?? title}>
       <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase leading-[1.2] tracking-[0.03em] text-white/[0.62]">
         <span className="flex h-[14px] w-[14px] items-center justify-center" aria-hidden="true">
           {icon}
@@ -50,7 +66,8 @@ function GradientBar({ gradient, pct }: { gradient: string; pct: number }) {
         style={{
           left: `${Math.min(100, Math.max(0, pct))}%`,
           transform: 'translate(-50%, -50%)',
-          boxShadow: '0 0 0 2px rgba(20, 26, 40, 0.55)',
+          // Gap in the card tint around the dot (F4.4), matching TempRangeBar.
+          boxShadow: '0 0 0 2px var(--card-tint-solid, rgba(40, 52, 72, 0.85))',
         }}
       />
     </div>
@@ -83,44 +100,74 @@ function usAqiCategory(v: number): string {
   return 'Hazardous';
 }
 
+/**
+ * Pure: horizon Y and uniform vertical scale for the 24 h sun-elevation cosine so the entire
+ * wave fits inside `[pad, H - pad]` in both winter and summer while still crossing `horizon` at
+ * exact sunrise and sunset (F4.3). Exported for tests.
+ */
+export function sunCurveLayout(sunriseMin: number, sunsetMin: number, H = 52, pad = 6): { noon: number; base: number; horizon: number; scale: number } {
+  const noon = (sunriseMin + sunsetMin) / 2;
+  const base = Math.cos((2 * Math.PI * (sunriseMin - noon)) / 1440);
+  const aboveSpan = Math.max(0.1, 1 - base);
+  const belowSpan = Math.max(0.1, 1 + base);
+  const idealHorizon = H * (aboveSpan / (aboveSpan + belowSpan));
+  const horizon = Math.min(H - 18, Math.max(18, idealHorizon));
+  const scale = Math.min((horizon - pad) / aboveSpan, (H - horizon - pad) / belowSpan);
+  return { noon, base, horizon, scale };
+}
+
 /** Sun elevation proxy curve for the Sunrise/Sunset tile. */
 function SunCurve({ sunriseMin, sunsetMin, nowMin }: { sunriseMin: number; sunsetMin: number; nowMin: number }) {
   const gid = `sun-${useId().replace(/:/g, '')}`;
   const W = 140;
   const H = 52;
-  const horizon = 32;
-  const amp = 22;
-  const noon = (sunriseMin + sunsetMin) / 2;
-  const base = Math.cos((2 * Math.PI * (sunriseMin - noon)) / 1440);
+  const { noon, base, horizon, scale } = sunCurveLayout(sunriseMin, sunsetMin, H, 6);
   const elev = (m: number) => Math.cos((2 * Math.PI * (m - noon)) / 1440) - base;
-  const norm = Math.max(0.05, 1 - base);
-  const yOf = (m: number) => horizon - (elev(m) / norm) * amp;
+  const yOf = (m: number) => horizon - elev(m) * scale;
   const pts: string[] = [];
   for (let i = 0; i <= 48; i++) {
     const m = (i / 48) * 1440;
     pts.push(`${i === 0 ? 'M' : 'L'}${((m / 1440) * W).toFixed(2)} ${yOf(m).toFixed(2)}`);
   }
   const d = pts.join(' ');
-  const sx = (nowMin / 1440) * W;
+  const sxPct = Math.min(100, Math.max(0, (nowMin / 1440) * 100));
   const sy = yOf(nowMin);
+  const syPct = Math.min(100, Math.max(0, (sy / H) * 100));
   const up = sy <= horizon;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="mt-1 h-[52px] w-full" preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <clipPath id={`${gid}-above`}>
-          <rect x="0" y="0" width={W} height={horizon} />
-        </clipPath>
-        <radialGradient id={`${gid}-glow`}>
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <path d={d} fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="1.6" />
-      <path d={d} fill="none" stroke="rgba(255,255,255,0.9)" strokeWidth="1.8" clipPath={`url(#${gid}-above)`} />
-      <line x1="0" x2={W} y1={horizon} y2={horizon} stroke="rgba(255,255,255,0.4)" strokeWidth="0.8" />
-      {up && <circle cx={sx} cy={sy} r="8" fill={`url(#${gid}-glow)`} />}
-      <circle cx={sx} cy={sy} r="3.2" fill={up ? '#FFFFFF' : 'rgba(255,255,255,0.55)'} />
-    </svg>
+    <div className="relative mt-1 h-[52px] w-full" aria-hidden="true">
+      <svg viewBox={`0 0 ${W} ${H}`} className="block h-full w-full" preserveAspectRatio="none">
+        <defs>
+          <clipPath id={`${gid}-above`}>
+            <rect x="0" y="0" width={W} height={horizon} />
+          </clipPath>
+        </defs>
+        <path d={d} fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
+        <path d={d} fill="none" stroke="rgba(255,255,255,0.9)" strokeWidth="1.8" vectorEffect="non-scaling-stroke" clipPath={`url(#${gid}-above)`} />
+        <line x1="0" x2={W} y1={horizon} y2={horizon} stroke="rgba(255,255,255,0.4)" strokeWidth="0.9" vectorEffect="non-scaling-stroke" />
+      </svg>
+      {/* HTML dot stays a crisp circle at any tile aspect ratio (incl. col-span-2 on desktop). */}
+      {up && (
+        <span
+          className="pointer-events-none absolute h-[18px] w-[18px] rounded-full"
+          style={{
+            left: `${sxPct}%`,
+            top: `${syPct}%`,
+            transform: 'translate(-50%, -50%)',
+            background: 'radial-gradient(circle, rgba(255,255,255,0.8) 0%, rgba(255,255,255,0) 70%)',
+          }}
+        />
+      )}
+      <span
+        className="pointer-events-none absolute h-[7px] w-[7px] rounded-full"
+        style={{
+          left: `${sxPct}%`,
+          top: `${syPct}%`,
+          transform: 'translate(-50%, -50%)',
+          background: up ? '#FFFFFF' : 'rgba(255,255,255,0.6)',
+        }}
+      />
+    </div>
   );
 }
 
@@ -233,6 +280,76 @@ function Compass({ dirDeg, speed, unit }: { dirDeg: number | null; speed: number
   );
 }
 
+/** Whole city-local calendar days from `fromDate` to `toDate` ('YYYY-MM-DD'). */
+export function daysBetween(fromDate: string, toDate: string): number {
+  const a = Date.UTC(+fromDate.slice(0, 4), +fromDate.slice(5, 7) - 1, +fromDate.slice(8, 10));
+  const b = Date.UTC(+toDate.slice(0, 4), +toDate.slice(5, 7) - 1, +toDate.slice(8, 10));
+  return Math.round((b - a) / 86_400_000);
+}
+
+export function relativeDays(n: number): string {
+  if (n <= 0) return 'Today';
+  if (n === 1) return 'Tomorrow';
+  return `${n} days`;
+}
+
+/**
+ * Column spans that keep the bento grid free of holes at 2 / 3 / 4 columns (spec §5.1.6) for
+ * 7 base tiles (+ optional Air Quality) plus the Precipitation and Moon tiles. Literal class
+ * strings so Tailwind can see them. Exported for tests.
+ */
+export function bentoSpans(hasAqi: boolean): { sun: string; precip: string; moon: string } {
+  return hasAqi
+    ? { sun: '', precip: 'col-span-2 min-[720px]:col-span-2', moon: 'col-span-2 min-[720px]:col-span-2' }
+    : {
+        sun: 'min-[1024px]:col-span-2',
+        precip: 'col-span-1 min-[1024px]:col-span-2',
+        moon: 'col-span-2 min-[720px]:col-span-1 min-[1024px]:col-span-2',
+      };
+}
+
+/** Grid units per breakpoint for `bentoSpans` (2-col phone, 3-col tablet, 4-col wide). Exported for tests. */
+export function bentoUnits(hasAqi: boolean): { phone: number; tablet: number; wide: number } {
+  const base = hasAqi ? 8 : 7;
+  return hasAqi
+    ? { phone: base + 2 + 2, tablet: base + 2 + 2, wide: base + 2 + 2 }
+    : { phone: base + 1 + 2, tablet: base + 1 + 1, wide: base - 1 + 2 + 2 + 2 };
+}
+
+const MoonRow = ({ label, value }: { label: string; value: string }) => (
+  <div className="flex items-baseline justify-between gap-2 border-t border-white/[0.12] py-[5px] first:border-t-0">
+    <dt className="truncate text-[13px] text-white/[0.68]">{label}</dt>
+    <dd className="m-0 shrink-0 whitespace-nowrap text-right text-[14px] font-medium text-white tabular-nums">{value}</dd>
+  </div>
+);
+
+function MoonTile({ info, timeFormat, southern, todayDate, className }: { info: MoonInfo; timeFormat: UnitPreferences['timeFormat']; southern: boolean; todayDate: string; className: string }) {
+  const rise = info.moonrise ? formatLocalIsoTime(info.moonrise, timeFormat) : info.alwaysUp ? 'Up all day' : info.alwaysDown ? 'Below horizon' : '—';
+  const set = info.moonset ? formatLocalIsoTime(info.moonset, timeFormat) : info.alwaysUp ? 'Up all day' : info.alwaysDown ? 'Below horizon' : '—';
+  const full = relativeDays(daysBetween(todayDate, info.nextFullMoonDate));
+  return (
+    <Tile
+      icon={<Moon size={14} strokeWidth={2.4} />}
+      title="Moon"
+      className={className}
+      label={`Moon: ${info.phaseName}, ${info.illuminationPct}% illuminated. Moonrise ${rise}, moonset ${set}. Next full moon ${full === 'Today' ? 'today' : full === 'Tomorrow' ? 'tomorrow' : `in ${full}`}.`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[19px] font-semibold leading-tight text-white min-[428px]:text-[20px]">{info.phaseName}</div>
+          <div className="mt-0.5 text-[13px] text-white/[0.75] tabular-nums">{info.illuminationPct}% illuminated</div>
+        </div>
+        <MoonPhaseGlyph phase={info.phase} size={48} southern={southern} className="shrink-0" />
+      </div>
+      <dl className="m-0 mt-auto pt-2">
+        <MoonRow label="Moonrise" value={rise} />
+        <MoonRow label="Moonset" value={set} />
+        <MoonRow label="Next Full Moon" value={full} />
+      </dl>
+    </Tile>
+  );
+}
+
 /**
  * Below-the-map detail bento grid (spec §5.1.6): 2 cols phone / 3 cols tablet portrait /
  * 4 cols ≥1024px.
@@ -325,6 +442,41 @@ export const BentoGrid = memo(function BentoGrid({ forecast, units, nowMs, count
   const wUnit = windUnitLabel(units.wind);
   const windDir = cur.windDirDeg ?? hourNow?.windDirDeg ?? null;
 
+  // --- Moon (Meeus ephemeris; ~150 position evaluations, so recompute at most every 10 min)
+  const moonSlot = Math.floor(nowMs / 600_000);
+  const moon = useMemo<MoonInfo>(() => {
+    const at = moonSlot * 600_000;
+    try {
+      return moonInfo(at, forecast.lat, forecast.lon, tz);
+    } catch {
+      const phase = lunarPhase(at);
+      return {
+        phase,
+        phaseName: moonPhaseName(phase),
+        illuminationPct: Math.round(((1 - Math.cos(phase * 2 * Math.PI)) / 2) * 100),
+        waxing: phase < 0.5,
+        nextFullMoon: at,
+        nextNewMoon: at,
+        nextFullMoonDate: localNowIso(at, tz).slice(0, 10),
+        nextNewMoonDate: localNowIso(at, tz).slice(0, 10),
+        moonrise: null,
+        moonset: null,
+        alwaysUp: false,
+        alwaysDown: false,
+      };
+    }
+  }, [moonSlot, forecast.lat, forecast.lon, tz]);
+
+  // --- Precipitation totals + outlook
+  const precip = useMemo(
+    () => ({ totals: precipTotals(forecast, nowMs), outlook: precipOutlook(forecast, nowMs, tf) }),
+    [forecast, nowMs, tf],
+  );
+  const pU = units.precipitation;
+
+  // --- Polar day/night (no sunrise/sunset today)
+  const polar = forecast.daily[0]?.polar ?? null;
+
   // --- Air quality
   const aq = forecast.airQuality;
   const useUs = (countryCode ?? '').toUpperCase() === 'US';
@@ -335,8 +487,10 @@ export const BentoGrid = memo(function BentoGrid({ forecast, units, nowMs, count
     else if (aq.usAqi != null) aqi = { value: aq.usAqi, scale: 'US' };
   }
 
+  const spans = bentoSpans(aqi != null);
+
   return (
-    <div className="grid grid-cols-2 gap-[10px] min-[720px]:grid-cols-3 min-[1024px]:grid-cols-4">
+    <div className="grid grid-flow-row-dense grid-cols-2 gap-[10px] min-[720px]:grid-cols-3 min-[1024px]:grid-cols-4">
       <Tile icon={<Sun size={14} strokeWidth={2.4} />} title="UV Index">
         {uvInfo ? (
           <>
@@ -354,8 +508,17 @@ export const BentoGrid = memo(function BentoGrid({ forecast, units, nowMs, count
       </Tile>
 
       <Tile
-        icon={sun?.next.kind === 'sunrise' ? <Sunrise size={14} strokeWidth={2.4} /> : <Sunset size={14} strokeWidth={2.4} />}
-        title={sun?.next.kind === 'sunrise' ? 'Sunrise' : 'Sunset'}
+        icon={
+          sun?.next.kind === 'sunrise' ? (
+            <Sunrise size={14} strokeWidth={2.4} />
+          ) : polar === 'day' ? (
+            <Sun size={14} strokeWidth={2.4} />
+          ) : (
+            <Sunset size={14} strokeWidth={2.4} />
+          )
+        }
+        title={sun?.next.kind === 'sunrise' ? 'Sunrise' : polar ? 'Sun' : 'Sunset'}
+        className={spans.sun}
       >
         {sun ? (
           <>
@@ -367,12 +530,50 @@ export const BentoGrid = memo(function BentoGrid({ forecast, units, nowMs, count
               </Caption>
             )}
           </>
+        ) : polar ? (
+          <>
+            <div className="text-[26px] font-medium leading-[1.15] tracking-[-0.01em] text-white">
+              {polar === 'night' ? 'Polar Night' : 'Midnight Sun'}
+            </div>
+            <Caption>
+              {polar === 'night' ? 'The sun stays below the horizon all day.' : 'The sun stays above the horizon all day.'}
+            </Caption>
+          </>
         ) : (
           <>
             <BigValue>—</BigValue>
             <Caption>No sunrise or sunset today.</Caption>
           </>
         )}
+      </Tile>
+
+      <Tile
+        icon={<Umbrella size={14} strokeWidth={2.4} />}
+        title="Precipitation"
+        className={spans.precip}
+        label={`Precipitation: ${
+          precip.totals.last24hMm != null ? `${formatPrecipTotal(precip.totals.last24hMm, pU)} in the last 24 hours. ` : ''
+        }${precip.totals.next24hMm != null ? `${formatPrecipTotal(precip.totals.next24hMm, pU)} expected in the next 24 hours. ` : ''}${precip.outlook.text}`}
+      >
+        {precip.totals.last24hMm != null ? (
+          <>
+            <BigValue>{formatPrecipTotal(precip.totals.last24hMm, pU)}</BigValue>
+            <div className="text-[15px] font-medium leading-tight text-white">in last 24 h</div>
+          </>
+        ) : precip.totals.next24hMm != null ? (
+          <>
+            <BigValue>{formatPrecipTotal(precip.totals.next24hMm, pU)}</BigValue>
+            <div className="text-[15px] font-medium leading-tight text-white">expected in next 24 h</div>
+          </>
+        ) : (
+          <BigValue>—</BigValue>
+        )}
+        <Caption>
+          {precip.totals.last24hMm != null && precip.totals.next24hMm != null && (
+            <span className="block text-white/[0.7] tabular-nums">Next 24 h: {formatPrecipTotal(precip.totals.next24hMm, pU)}</span>
+          )}
+          {precip.outlook.text}
+        </Caption>
       </Tile>
 
       <Tile icon={<Thermometer size={14} strokeWidth={2.4} />} title="Feels Like">
@@ -441,6 +642,14 @@ export const BentoGrid = memo(function BentoGrid({ forecast, units, nowMs, count
           </Caption>
         </Tile>
       )}
+
+      <MoonTile
+        info={moon}
+        timeFormat={tf}
+        southern={forecast.lat < 0}
+        todayDate={nowIso.slice(0, 10)}
+        className={spans.moon}
+      />
     </div>
   );
 });

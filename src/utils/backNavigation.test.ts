@@ -5,7 +5,7 @@ import {
   type WindowLike,
 } from './backNavigation';
 
-function createMockWindow() {
+function createMockWindow(opts: { deferredGo?: boolean; dropPopstate?: boolean } = {}) {
   const entries: unknown[] = [null];
   let index = 0;
   const listeners = new Set<(ev: { state: unknown }) => void>();
@@ -28,10 +28,18 @@ function createMockWindow() {
       entries[index] = data;
     },
     go(delta = 0) {
+      if (opts.deferredGo) {
+        // WebKit: the traversal itself is queued as a task, relative to the index at that time.
+        setTimeout(() => {
+          index = Math.max(0, Math.min(entries.length - 1, index + delta));
+          if (!opts.dropPopstate) emitPop();
+        }, 0);
+        return;
+      }
       const next = Math.max(0, Math.min(entries.length - 1, index + delta));
       index = next;
       // Real browsers dispatch popstate asynchronously.
-      queueMicrotask(emitPop);
+      if (!opts.dropPopstate) queueMicrotask(emitPop);
     },
   };
 
@@ -195,5 +203,73 @@ describe('BackNavigationController', () => {
     expect(mock.getIndex()).toBe(0);
 
     ctrl.destroy();
+  });
+
+  it('does not push while a programmatic pop is in flight (WebKit menu → sheet race)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = createMockWindow({ deferredGo: true });
+      const ctrl = new BackNavigationController(mock.win);
+      const events: string[] = [];
+      let unregList: (() => void) | null = null;
+      let unregSheet: (() => void) | null = null;
+      unregList = ctrl.register(() => () => {
+        events.push('list');
+        unregList?.();
+      }, 10);
+      const unregMenu = ctrl.register(() => () => events.push('menu'), 50);
+      await flushMicrotasks();
+      expect(mock.getIndex()).toBe(2);
+
+      // Menu item tapped: menu closes (go(-1) queued) and the lazy sheet registers before it lands.
+      unregMenu();
+      await flushMicrotasks();
+      unregSheet = ctrl.register(() => () => {
+        events.push('sheet');
+        unregSheet?.();
+      }, 30);
+      await flushMicrotasks();
+      await vi.runAllTimersAsync();
+      await flushMicrotasks();
+
+      expect(ctrl.getDepth()).toBe(2);
+      expect(mock.getIndex()).toBe(2);
+      expect(mock.getLength()).toBe(3);
+
+      // Back closes the sheet only (not the list).
+      mock.simulateHardwareBack();
+      await flushMicrotasks();
+      expect(events).toEqual(['sheet']);
+      expect(mock.getIndex()).toBe(1);
+      ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resyncs from history.state when the popstate of a programmatic pop never arrives', async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = createMockWindow({ deferredGo: true, dropPopstate: true });
+      const ctrl = new BackNavigationController(mock.win);
+      const unregA = ctrl.register(() => () => {}, 30);
+      await flushMicrotasks();
+      expect(mock.getIndex()).toBe(1);
+      unregA();
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(mock.getIndex()).toBe(0);
+      // Without the fallback, this register would be swallowed forever.
+      ctrl.register(() => () => {}, 30);
+      await flushMicrotasks();
+      expect(mock.getIndex()).toBe(0);
+      await vi.advanceTimersByTimeAsync(700);
+      await flushMicrotasks();
+      expect(mock.getIndex()).toBe(1);
+      expect(ctrl.getDepth()).toBe(1);
+      ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

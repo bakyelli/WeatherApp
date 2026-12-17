@@ -8,6 +8,10 @@ import { getSkyTheme } from '../utils/skyTheme';
 import { formatClock } from '../utils/time';
 import { toDisplayTemp } from '../utils/units';
 import { todayRange } from '../utils/forecastCharts';
+import { precipOutlook } from '../utils/outlook';
+import { cardPrecipHint } from './searchUtils';
+
+export { cardPrecipHint };
 
 /** Width of the revealed swipe-to-delete action (spec §3.3). */
 const SWIPE_REVEAL_PX = 80;
@@ -32,6 +36,8 @@ export interface CityCardProps {
   onDragHandlePointerDown?: (e: ReactPointerEvent<HTMLElement>) => void;
   /** True while this card is being dragged in edit mode. */
   dragging?: boolean;
+  /** Settings → Notifications → "Severe weather banners". When false the warning line is hidden. */
+  showAlerts?: boolean;
 }
 
 /** Red minus-circle used in Edit List mode. */
@@ -73,6 +79,7 @@ function CityCardImpl({
   onMoveDown,
   onDragHandlePointerDown,
   dragging = false,
+  showAlerts = true,
 }: CityCardProps) {
   const forecast = entry?.forecast ?? null;
   const theme = useMemo(() => getSkyTheme(forecast, nowMs), [forecast, nowMs]);
@@ -84,7 +91,11 @@ function CityCardImpl({
   const range = forecast ? todayRange(forecast) : null;
   const hi = range ? toDisplayTemp(range.maxC, tempUnit) : null;
   const lo = range ? toDisplayTemp(range.minC, tempUnit) : null;
-  const alert = forecast && forecast.alerts.length > 0 ? forecast.alerts[0] : null;
+  const activeAlert =
+    showAlerts && forecast
+      ? forecast.alerts.find((a) => !a.expiresAt || !(Date.parse(a.expiresAt) <= nowMs)) ?? null
+      : null;
+  const alert = activeAlert;
   // Keep the card line short like IMG_0087 ("Yellow Warning for Rain"): long NWS headlines
   // ("High Surf Advisory issued December 17 at …") fall back to the event name.
   const alertLabel = alert
@@ -95,7 +106,17 @@ function CityCardImpl({
   const subline = location.isMyLocation
     ? 'My Location'
     : formatClock(nowMs, location.timezone, units.timeFormat);
-  const condition = forecast?.current.conditionLabel ?? (isError ? 'Unavailable' : '');
+  const baseCondition = forecast?.current.conditionLabel ?? (isError ? 'Unavailable' : '');
+  const precipHint = useMemo(() => {
+    if (!forecast) return null;
+    try {
+      const o = precipOutlook(forecast, nowMs, units.timeFormat);
+      return cardPrecipHint(o.kind, o.type);
+    } catch {
+      return null;
+    }
+  }, [forecast, nowMs, units.timeFormat]);
+  const condition = precipHint ?? baseCondition;
 
   const canSwipe = !location.isMyLocation && !editMode;
   const canDelete = !location.isMyLocation;
@@ -141,14 +162,16 @@ function CityCardImpl({
     const dx = e.clientX - g.startX;
     const dy = e.clientY - g.startY;
     if (!g.locked) {
-      if (Math.abs(dx) > SWIPE_LOCK_PX && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+      // When closed, only lock on a leftward swipe so rightward drags never eat taps/gestures.
+      const towardAction = g.base < 0 ? Math.abs(dx) > SWIPE_LOCK_PX : dx < -SWIPE_LOCK_PX;
+      if (towardAction && Math.abs(dx) > 1.5 * Math.abs(dy)) {
         g.locked = 'h';
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
           /* ignore */
         }
-      } else if (Math.abs(dy) > 10) {
+      } else if (Math.abs(dy) > 10 || (g.base === 0 && dx > SWIPE_LOCK_PX)) {
         g.locked = 'v';
         gesture.current = null;
         return;
@@ -199,16 +222,6 @@ function CityCardImpl({
     }
   };
 
-  const tempLabel = temp != null ? `${temp}°` : '';
-  const ariaLabel = [
-    location.name,
-    location.isMyLocation ? 'My Location' : `local time ${subline}`,
-    forecast ? tempLabel : isError ? 'forecast unavailable' : 'loading',
-    alert ? alertLabel : condition,
-    hi != null && lo != null ? `High ${hi}°, Low ${lo}°` : '',
-  ]
-    .filter(Boolean)
-    .join(', ');
 
   return (
     <div
@@ -266,7 +279,6 @@ function CityCardImpl({
           ref={slideRef}
           role="button"
           tabIndex={0}
-          aria-label={ariaLabel}
           aria-current={active ? 'true' : undefined}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
@@ -296,25 +308,27 @@ function CityCardImpl({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <div
-                  className="truncate text-[25px] font-bold leading-[1.1] tracking-[-0.02em]"
+                  className="truncate text-[27px] max-[389px]:text-[25px] font-bold leading-[1.1] tracking-[-0.02em]"
                   style={{ textShadow: TEXT_SHADOW_CITY }}
                 >
                   {location.name}
                 </div>
-                <div className="mt-[3px] truncate text-[15px] font-semibold leading-[1.2] tabular-nums text-white/90">
+                <div className="mt-[2px] truncate text-[16.5px] max-[389px]:text-[15px] font-semibold leading-[1.2] tabular-nums text-white/90">
                   {subline}
                 </div>
               </div>
               {temp != null ? (
                 <div
-                  className="-mt-[3px] shrink-0 text-[54px] font-light leading-[0.95] tracking-[-0.03em] tabular-nums"
+                  className="-mt-[4px] shrink-0 text-[58px] max-[389px]:text-[52px] font-light leading-[0.95] tracking-[-0.03em] tabular-nums"
                   style={{ textShadow: TEXT_SHADOW_TEMP }}
-                  aria-hidden="true"
                 >
                   {temp}°
                 </div>
               ) : isSkeleton ? (
-                <div className="mt-1 h-11 w-16 shrink-0 rounded-xl bg-white/10" aria-hidden="true" />
+                <>
+                  <div className="mt-1 h-11 w-16 shrink-0 rounded-xl bg-white/10" aria-hidden="true" />
+                  <span className="sr-only">Loading</span>
+                </>
               ) : null}
             </div>
 
@@ -324,20 +338,28 @@ function CityCardImpl({
                 {alert ? (
                   <div className="flex flex-col items-start">
                     <WarningTriangleIcon size={15} color="#FFFFFF" />
-                    <div className="mt-[3px] w-full truncate text-[16px] font-medium leading-[1.2] tracking-[-0.005em]">
+                    <div className="mt-[3px] w-full truncate text-[17px] max-[389px]:text-[16px] font-medium leading-[1.2] tracking-[-0.005em]">
                       {alertLabel}
                     </div>
                   </div>
                 ) : isSkeleton ? (
                   <div className="h-4 w-24 rounded-md bg-white/10" aria-hidden="true" />
                 ) : (
-                  <div className="truncate text-[16px] font-medium leading-[1.2] tracking-[-0.005em]">{condition}</div>
+                  <div className="truncate text-[17px] max-[389px]:text-[16px] font-medium leading-[1.2] tracking-[-0.005em]">{condition}</div>
                 )}
               </div>
               {hi != null && lo != null ? (
-                <div className="flex shrink-0 gap-2 text-[15px] font-semibold leading-[1.2] tabular-nums" aria-hidden="true">
-                  <span>H:{hi}°</span>
-                  <span>L:{lo}°</span>
+                <div className="flex shrink-0 gap-2 text-[16px] max-[389px]:text-[15px] font-semibold leading-[1.2] tabular-nums">
+                  <span>
+                    <span aria-hidden="true">H:</span>
+                    <span className="sr-only">High </span>
+                    {hi}°
+                  </span>
+                  <span>
+                    <span aria-hidden="true">L:</span>
+                    <span className="sr-only">Low </span>
+                    {lo}°
+                  </span>
                 </div>
               ) : isSkeleton ? (
                 <div className="h-4 w-20 rounded-md bg-white/10" aria-hidden="true" />
@@ -349,6 +371,7 @@ function CityCardImpl({
 
       {/* Edit mode: drag grip + accessible up/down */}
       <div
+        aria-hidden={!editMode}
         className="flex shrink-0 items-center justify-end overflow-hidden transition-[width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
         style={{ width: editMode ? 44 : 0, opacity: editMode ? 1 : 0 }}
       >

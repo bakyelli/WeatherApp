@@ -126,6 +126,8 @@ export interface DailyPoint {
   windGustMaxKmh: number;
   windDirDominantDeg: number | null;
   uvIndexMax: number | null;
+  /** Set when the sun never rises ('night') or never sets ('day') that local day; sunrise/sunset are then null. */
+  polar?: 'day' | 'night';
 }
 
 export interface WeatherAlert {

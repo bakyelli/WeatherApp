@@ -13,7 +13,12 @@ interface PrecipDayBarsProps {
  */
 export function PrecipDayBars({ buckets, precipType, label }: PrecipDayBarsProps) {
   return (
-    <div className="flex h-[28px] w-[105px] shrink-0 items-end gap-[3px]" role="img" aria-label={label}>
+    <div
+      className="flex h-[28px] w-[105px] shrink-0 items-end gap-[3px]"
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+    >
       {buckets.slice(0, 12).map((b, k) => (
         <div
           key={k}

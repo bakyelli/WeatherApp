@@ -231,16 +231,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [uid],
   );
 
-  // Flush pending settings when the page is hidden (app switch / close).
+  // Flush pending settings when the page is hidden (app switch / close). `pagehide` covers iOS
+  // standalone apps that are swiped away without a final visibilitychange.
   useEffect(() => {
     const onHide = () => {
       if (document.visibilityState === 'hidden' && pendingSettingsTimer.current !== null) {
         flushSettings();
       }
     };
+    const onPageHide = () => {
+      if (pendingSettingsTimer.current !== null) flushSettings();
+    };
     document.addEventListener('visibilitychange', onHide);
-    return () => document.removeEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+    };
   }, [flushSettings]);
+
+  // Unmount (account switch / signed out elsewhere): drop the timer so it never writes for a
+  // user that is no longer signed in (explicit sign-out flushes first, see signOut below).
+  useEffect(
+    () => () => {
+      if (pendingSettingsTimer.current !== null) window.clearTimeout(pendingSettingsTimer.current);
+      pendingSettingsTimer.current = null;
+    },
+    [],
+  );
 
   // ---------------------------------------------------------------- geolocation
   const userLoc = useUserLocation(settings.useMyLocation);
@@ -302,14 +320,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const ready = locationsLoaded && settingsLoaded;
 
   // Initial routing (SPEC §5.0): open Detail when there is anything to show, else List.
+  // First launch with geolocation already granted: wait (≤5 s) for the first fix instead of
+  // routing to the empty List while the position is still resolving.
   const routedRef = useRef(false);
+  const [routeTimedOut, setRouteTimedOut] = useState(false);
   useEffect(() => {
     if (!ready || routedRef.current) return;
-    routedRef.current = true;
+    const t = window.setTimeout(() => setRouteTimedOut(true), 5000);
+    return () => window.clearTimeout(t);
+  }, [ready]);
+  useEffect(() => {
+    if (!ready || routedRef.current) return;
     const hasSaved = savedRef.current.length > 0;
-    const myLocPossible = settingsRef.current.useMyLocation && userLoc.status !== 'denied' && userLoc.status !== 'unavailable';
+    const wantsMyLoc = settingsRef.current.useMyLocation;
+    const waitingForFix =
+      !hasSaved && wantsMyLoc && !userLoc.place && (userLoc.status === 'idle' || userLoc.status === 'granted');
+    if (waitingForFix && !routeTimedOut) return;
+    routedRef.current = true;
+    const myLocPossible = wantsMyLoc && userLoc.status !== 'denied' && userLoc.status !== 'unavailable';
     setView(hasSaved || (myLocPossible && userLoc.place) ? 'detail' : 'list');
-  }, [ready, userLoc.status, userLoc.place]);
+  }, [ready, userLoc.status, userLoc.place, routeTimedOut]);
+
+  // A first fix that arrives after routing to an empty List (slow GPS, permission granted from
+  // the List) opens My Location's detail once — only on the null → place transition.
+  const prevPlaceRef = useRef(userLoc.place);
+  useEffect(() => {
+    const prev = prevPlaceRef.current;
+    prevPlaceRef.current = userLoc.place;
+    if (!routedRef.current || prev || !userLoc.place) return;
+    if (savedRef.current.length === 0 && settingsRef.current.useMyLocation) setView('detail');
+  }, [userLoc.place]);
 
   // If everything gets removed, fall back to the List view.
   useEffect(() => {
@@ -330,8 +370,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
   const closeMap = useCallback(() => setMap(null), []);
 
-  // Android back: list view (10), fullscreen map (40). Sheets register in Sheet.tsx (30).
+  // Android back: list view (10), sheets (30), fullscreen map (40). Sheets & map are registered
+  // eagerly here (not inside their lazy chunks) so Back while a chunk is still downloading closes
+  // the pending overlay instead of popping the view underneath.
   useBackHandler(!isWide && view === 'list' && locations.length > 0, () => setView('detail'), 10);
+  useBackHandler(sheet !== null, closeSheet, 30);
   useBackHandler(map !== null, closeMap, 40);
 
   // ---------------------------------------------------------------- toast
@@ -401,6 +444,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showToast(`Removed ${loc.name}`, {
         label: 'Undo',
         onClick: () => {
+          // Optimistic restore (the snapshot / local listener confirms it).
+          if (!savedRef.current.some((l) => l.id === loc.id)) {
+            const restored = storage.sortLocations([...savedRef.current, loc]);
+            savedRef.current = restored;
+            setSavedLocations(restored);
+          }
           storage.saveLocation(uid, loc).catch(() => showToast(`Couldn't restore ${loc.name}`));
         },
       });
@@ -454,9 +503,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const signOutUser = auth.signOutUser;
   const signOut = useCallback(async () => {
-    storage.clearCloudMirror();
+    // Persist a just-made settings change before the session (and Firestore) is torn down;
+    // don't hang sign-out on an offline write.
+    if (pendingSettingsTimer.current !== null) {
+      window.clearTimeout(pendingSettingsTimer.current);
+      pendingSettingsTimer.current = null;
+      await Promise.race([
+        storage.saveSettings(uid, settingsRef.current).catch(() => {}),
+        new Promise<void>((r) => window.setTimeout(r, 1500)),
+      ]);
+    }
+    // AuthProvider wipes the cloud mirror, forecast cache and Firestore cache after signOut.
     await signOutUser();
-  }, [signOutUser]);
+  }, [signOutUser, uid]);
 
   const saveSecrets = useCallback(
     (patch: Partial<ProviderSecrets>) => storage.saveSecrets(uid, auth.isAdmin, patch),

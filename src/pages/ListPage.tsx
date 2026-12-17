@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Ellipsis, Loader2, MapPin, Mic, Search } from 'lucide-react';
 import type { AppLocation, GeoResult } from '../types';
@@ -6,8 +6,11 @@ import { useApp } from '../state/AppContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { CityCard } from '../components/CityCard';
-import { ListMenu } from '../components/ListMenu';
-import { SearchOverlay, findSavedMatch, getSpeechRecognition } from '../components/SearchOverlay';
+import { findSavedMatch, getSpeechRecognition } from '../components/searchUtils';
+
+// Lazy-loaded: only rendered when the user opens the overflow menu or search (~4.6 KB gz saved on initial load).
+const ListMenu = lazy(() => import('../components/ListMenu').then((m) => ({ default: m.ListMenu })));
+const SearchOverlay = lazy(() => import('../components/SearchOverlay').then((m) => ({ default: m.SearchOverlay })));
 
 export interface ListPageProps {
   variant: 'page' | 'sidebar';
@@ -33,9 +36,11 @@ interface DragState {
   startY: number;
   startLeft: number;
   startTop: number;
+  startScrollTop: number;
   lastX: number;
   lastY: number;
   initialOrder: string[];
+  handleEl: HTMLElement | null;
 }
 
 /**
@@ -82,8 +87,15 @@ export function ListPage({ variant }: ListPageProps) {
   reorderRef.current = reorderLocations;
   const hasSpeech = useMemo(() => getSpeechRecognition() != null, []);
 
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const closeSearch = useCallback(() => setSearch({ open: false, voice: false }), []);
+
   // ---- Back navigation (list view priority 10 is registered by AppContext) ----
+  // Registered here (not inside the lazy ListMenu/SearchOverlay chunks) so Back while a chunk
+  // loads closes the overlay instead of popping the list behind it.
   useBackHandler(editMode, () => setEditMode(false), 20);
+  useBackHandler(search.open, closeSearch, 20);
+  useBackHandler(menuOpen, closeMenu, 50);
 
   // ---- Pull-to-refresh on the list scroll pane ----
   const ptr = usePullToRefresh({
@@ -92,10 +104,10 @@ export function ListPage({ variant }: ListPageProps) {
     scrollRef,
   });
 
-  // Leaving edit mode / list closes any revealed swipe action.
+  // Leaving edit mode or opening the menu/search closes any revealed swipe action.
   useEffect(() => {
     setSwipeOpenId(null);
-  }, [editMode]);
+  }, [editMode, menuOpen, search.open]);
 
   // ---- Forecast summaries for every card ----
   const locationIdsKey = locations.map((l) => l.id).join('|');
@@ -118,6 +130,22 @@ export function ListPage({ variant }: ListPageProps) {
     return out;
   }, [savedApp, dragOrder]);
   const savedIds = useMemo(() => orderedSaved.map((l) => l.id), [orderedSaved]);
+
+  // A city added from search lands at the bottom of a long list: bring its card into view.
+  const prevSavedIdsRef = useRef<string[] | null>(null);
+  useEffect(() => {
+    const prev = prevSavedIdsRef.current;
+    prevSavedIdsRef.current = savedIds;
+    if (!prev || seeding || dragOrder) return;
+    const added = savedIds.filter((id) => !prev.includes(id));
+    if (added.length !== 1) return;
+    const raf = requestAnimationFrame(() => {
+      const el = itemEls.current.get(added[0]);
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      el?.scrollIntoView?.({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [savedIds]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Actions ----
   const openCity = useCallback(
@@ -163,8 +191,9 @@ export function ListPage({ variant }: ListPageProps) {
     if (!d) return;
     const el = itemEls.current.get(d.id);
     if (!el) return;
+    const scrollDelta = (scrollRef.current?.scrollTop ?? 0) - d.startScrollTop;
     const tx = d.lastX - d.startX - (el.offsetLeft - d.startLeft);
-    const ty = d.lastY - d.startY - (el.offsetTop - d.startTop);
+    const ty = d.lastY - d.startY + scrollDelta - (el.offsetTop - d.startTop);
     el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.02)`;
   }, []);
 
@@ -172,22 +201,27 @@ export function ListPage({ variant }: ListPageProps) {
     applyDragTransform();
   }, [dragOrder, applyDragTransform]);
 
+  // WebKit iOS may ignore preventDefault on pointermove; also block touchmove while dragging.
+  const onDragTouchMove = useCallback((e: TouchEvent) => {
+    if (dragRef.current && e.cancelable) e.preventDefault();
+  }, []);
+
   const onDragMove = useCallback(
     (e: PointerEvent) => {
       const d = dragRef.current;
       if (!d || e.pointerId !== d.pointerId) return;
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
       d.lastX = e.clientX;
       d.lastY = e.clientY;
-      applyDragTransform();
 
-      // Auto-scroll near the edges.
+      // Auto-scroll near the edges (before updating transform so the card tracks the finger).
       const sc = scrollRef.current;
       if (sc) {
         const r = sc.getBoundingClientRect();
         if (e.clientY < r.top + 70) sc.scrollTop -= 10;
         else if (e.clientY > r.bottom - 110) sc.scrollTop += 10;
       }
+      applyDragTransform();
 
       // Hit-test the other cards; only commit state when the order actually changes.
       const order = dragOrderRef.current ?? d.initialOrder;
@@ -208,13 +242,21 @@ export function ListPage({ variant }: ListPageProps) {
     [applyDragTransform],
   );
 
-  const onDragEnd = useCallback(
-    (e: PointerEvent) => {
+  const onDragEndRef = useRef<(e: PointerEvent) => void>(() => {});
+
+  const finishDrag = useCallback(
+    (commit: boolean) => {
       const d = dragRef.current;
-      if (!d || e.pointerId !== d.pointerId) return;
+      if (!d) return;
       window.removeEventListener('pointermove', onDragMove);
-      window.removeEventListener('pointerup', onDragEnd);
-      window.removeEventListener('pointercancel', onDragEnd);
+      window.removeEventListener('pointerup', onDragEndRef.current);
+      window.removeEventListener('pointercancel', onDragEndRef.current);
+      window.removeEventListener('touchmove', onDragTouchMove);
+      try {
+        d.handleEl?.releasePointerCapture?.(d.pointerId);
+      } catch {
+        /* ignore */
+      }
       const el = itemEls.current.get(d.id);
       if (el) {
         el.style.transition = 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)';
@@ -228,26 +270,48 @@ export function ListPage({ variant }: ListPageProps) {
       dragOrderRef.current = null;
       setDraggingId(null);
       setDragOrder(null);
-      if (final && final.join('|') !== d.initialOrder.join('|')) reorderRef.current(final);
+      if (commit && final && final.join('|') !== d.initialOrder.join('|')) reorderRef.current(final);
     },
-    [onDragMove],
+    [onDragMove, onDragTouchMove],
   );
+
+  const onDragEnd = useCallback(
+    (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || e.pointerId !== d.pointerId) return;
+      finishDrag(e.type !== 'pointercancel');
+    },
+    [finishDrag],
+  );
+  onDragEndRef.current = onDragEnd;
+
+  useEffect(() => {
+    if (!editMode && dragRef.current) finishDrag(false);
+  }, [editMode, finishDrag]);
 
   useEffect(
     () => () => {
       window.removeEventListener('pointermove', onDragMove);
       window.removeEventListener('pointerup', onDragEnd);
       window.removeEventListener('pointercancel', onDragEnd);
+      window.removeEventListener('touchmove', onDragTouchMove);
     },
-    [onDragMove, onDragEnd],
+    [onDragMove, onDragEnd, onDragTouchMove],
   );
 
   const startDrag = (id: string, e: ReactPointerEvent<HTMLElement>) => {
     if (!editMode || dragRef.current) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const el = itemEls.current.get(id);
     if (!el) return;
     e.preventDefault();
     e.stopPropagation();
+    const handleEl = e.currentTarget;
+    try {
+      handleEl.setPointerCapture?.(e.pointerId);
+    } catch {
+      /* ignore */
+    }
     dragRef.current = {
       id,
       pointerId: e.pointerId,
@@ -255,9 +319,11 @@ export function ListPage({ variant }: ListPageProps) {
       startY: e.clientY,
       startLeft: el.offsetLeft,
       startTop: el.offsetTop,
+      startScrollTop: scrollRef.current?.scrollTop ?? 0,
       lastX: e.clientX,
       lastY: e.clientY,
       initialOrder: savedApp.map((l) => l.id),
+      handleEl,
     };
     el.style.transition = 'none';
     dragOrderRef.current = savedApp.map((l) => l.id);
@@ -266,6 +332,7 @@ export function ListPage({ variant }: ListPageProps) {
     window.addEventListener('pointermove', onDragMove, { passive: false });
     window.addEventListener('pointerup', onDragEnd);
     window.addEventListener('pointercancel', onDragEnd);
+    window.addEventListener('touchmove', onDragTouchMove, { passive: false });
   };
 
   // ---- Render helpers ----
@@ -280,7 +347,12 @@ export function ListPage({ variant }: ListPageProps) {
           else itemEls.current.delete(loc.id);
         }}
         className="relative"
-        style={{ zIndex: isDragging ? 20 : undefined }}
+        style={{
+          zIndex: isDragging ? 20 : undefined,
+          // Keep scrollIntoView targets clear of the floating search pill.
+          scrollMarginBottom: 'calc(var(--safe-bottom-pad) + 80px)',
+          scrollMarginTop: 'calc(var(--safe-top-pad) + 8px)',
+        }}
       >
         <CityCard
           location={loc}
@@ -303,6 +375,7 @@ export function ListPage({ variant }: ListPageProps) {
           onMoveDown={reorderable && index < savedIds.length - 1 ? () => moveBy(loc.id, 1) : undefined}
           onDragHandlePointerDown={reorderable ? (e) => startDrag(loc.id, e) : undefined}
           dragging={isDragging}
+          showAlerts={settings.notificationsEnabled}
         />
       </div>
     );
@@ -316,18 +389,23 @@ export function ListPage({ variant }: ListPageProps) {
     ? 'grid grid-cols-1 gap-3 px-3'
     : 'mx-auto grid max-w-4xl grid-cols-1 gap-3 px-4 max-[389px]:px-3.5 min-[720px]:grid-cols-2 min-[720px]:gap-3.5 min-[720px]:px-6';
 
+  const Root = isSidebar ? 'div' : 'main';
+
   return (
-    <div
+    <Root
       className={`relative w-full overflow-hidden text-white ${isSidebar ? 'h-full border-r border-white/10' : 'h-[100dvh]'}`}
       style={{ background: isSidebar ? 'linear-gradient(180deg, rgba(64,72,84,0.96) 0%, rgba(58,65,76,0.96) 100%)' : CANVAS_BG }}
-      aria-label="City list"
-      role={isSidebar ? 'complementary' : 'main'}
+      aria-label={isSidebar ? undefined : 'City list'}
+      data-list-root
     >
       <div
         ref={scrollRef}
         className="absolute inset-0 overflow-y-auto overscroll-y-contain"
         style={{ overflowX: 'clip', WebkitOverflowScrolling: 'touch' }}
-        onScroll={swipeOpenId ? () => setSwipeOpenId(null) : undefined}
+        onScroll={() => {
+          if (swipeOpenId) setSwipeOpenId(null);
+          if (dragRef.current) applyDragTransform();
+        }}
       >
         {/* Pull-to-refresh spacer */}
         <div
@@ -337,8 +415,8 @@ export function ListPage({ variant }: ListPageProps) {
             transition: ptr.isPulling ? 'none' : 'height 200ms ease-out',
           }}
         />
-        {/* Header */}
-        <header
+        {/* Header (div, not <header>, so it doesn't emit a nested banner landmark inside <main>/<aside>) */}
+        <div
           className={`flex items-center justify-between gap-3 ${isSidebar ? 'px-4' : 'mx-auto max-w-4xl px-5 min-[720px]:px-7'}`}
           style={{ paddingTop: 'calc(var(--safe-top-pad) + 4px)', paddingBottom: 14 }}
         >
@@ -376,7 +454,7 @@ export function ListPage({ variant }: ListPageProps) {
               </button>
             )}
           </div>
-        </header>
+        </div>
 
         {/* Cards */}
         <div style={{ paddingBottom: 'calc(var(--safe-bottom-pad) + 96px)' }}>
@@ -416,7 +494,7 @@ export function ListPage({ variant }: ListPageProps) {
               >
                 {seeding ? 'Adding…' : 'Add starter cities'}
               </button>
-              <p className="mt-2.5 text-[13px] leading-snug text-white/45">
+              <p className="mt-2.5 text-[13px] leading-snug text-white/62">
                 Herrliberg, Izmir, Istanbul, New York, Barcelona, Mountain View, San Francisco
               </p>
             </div>
@@ -439,7 +517,7 @@ export function ListPage({ variant }: ListPageProps) {
                 />
               </label>
               {savedIds.length > 1 && (
-                <p className="mt-2.5 px-1 text-[13px] text-white/50">Drag ≡ to reorder. Tap the red button to delete.</p>
+                <p className="mt-2.5 px-1 text-[13px] text-white/65">Drag ≡ to reorder. Tap the red button to delete.</p>
               )}
             </div>
           )}
@@ -510,13 +588,10 @@ export function ListPage({ variant }: ListPageProps) {
         </div>
       )}
 
-      <ListMenu open={menuOpen} onClose={() => setMenuOpen(false)} position={isSidebar ? 'absolute' : 'fixed'} />
-
-      <SearchOverlay
-        open={search.open}
-        startWithVoice={search.voice}
-        onClose={() => setSearch({ open: false, voice: false })}
-      />
-    </div>
+      <Suspense fallback={null}>
+        {menuOpen && <ListMenu open={menuOpen} onClose={closeMenu} position={isSidebar ? 'absolute' : 'fixed'} />}
+        {search.open && <SearchOverlay open={search.open} startWithVoice={search.voice} onClose={closeSearch} />}
+      </Suspense>
+    </Root>
   );
 }

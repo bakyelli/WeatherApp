@@ -1,44 +1,35 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type RefObject } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type RefObject } from 'react';
 import { Database, RefreshCw } from 'lucide-react';
 import type { AppLocation, ForecastEntry, ForecastMode } from '../types';
 import { useApp } from '../state/AppContext';
 import { usePullToRefresh, PULL_THRESHOLD_PX } from '../hooks/usePullToRefresh';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { getSkyTheme } from '../utils/skyTheme';
 import { todayRange } from '../utils/forecastCharts';
 import { formatRelative } from '../utils/time';
 import { toDisplayTemp } from '../utils/units';
-import { SkyBackground } from '../components/sky/SkyBackground';
+import { SkyBackground, skyGradient } from '../components/sky/SkyBackground';
 import { HourlyCard } from '../components/HourlyCard';
 import { DailyCard } from '../components/DailyCard';
-import { BentoGrid } from '../components/BentoGrid';
 import { BottomToolbar } from '../components/BottomToolbar';
 import { WarningBanner } from '../components/WarningBanner';
 import { MapPreviewCard } from '../components/MapPreviewCard';
 import { resolveTimeFormat } from '../utils/time';
-
-// ---------------------------------------------------------------------------
-// Collapsing hero math (spec §5.1.1) — driven by CSS custom properties set in rAF.
-// ---------------------------------------------------------------------------
-
-const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
-
-/** Pure: CSS variable values for a raw scrollTop. Exported for tests. */
-export function heroVars(scrollTop: number): Record<string, string> {
-  const sy = Math.min(150, Math.max(0, scrollTop));
-  const p = clamp01(sy / 130);
-  const tempT = clamp01((sy - 30) / 75);
-  return {
-    '--sy': sy.toFixed(1),
-    '--hero-y': `${(-32 * p).toFixed(2)}px`,
-    '--hl-o': (1 - clamp01(sy / 40)).toFixed(3),
-    '--cond-o': (1 - clamp01((sy - 15) / 45)).toFixed(3),
-    '--temp-o': (1 - tempT).toFixed(3),
-    '--temp-s': (1 - 0.16 * tempT).toFixed(4),
-    '--sub-o': clamp01((sy - 85) / 45).toFixed(3),
-  };
-}
+import { clamp01, fadeMaskFor, FADE_SELECTOR, heroVars, stickyExitOpacity } from './detailLayout';
 
 const PREVIEW_TOP_OFFSET = 52;
+
+/**
+ * Hero temperature weight: the reference "6°" is SF Pro weight 100 (fidelity F2). Apple
+ * platforms get 100; Android/Roboto Flex keeps 200 + wght 220 so it never turns hairline.
+ */
+const IS_APPLE_FONT = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('font', '-apple-system-body');
+const HERO_TEMP_WEIGHT: CSSProperties = IS_APPLE_FONT
+  ? { fontWeight: 100, fontVariationSettings: 'normal' }
+  : { fontWeight: 200, fontVariationSettings: '"wght" 220' };
+
+/** Below-the-fold bento grid (+ moon ephemeris / outlook helpers) stays out of the initial chunk. */
+const BentoGrid = lazy(() => import('../components/BentoGrid').then((m) => ({ default: m.BentoGrid })));
 
 /**
  * Pull-to-refresh indicator. Owns the gesture state so per-touchmove updates re-render only
@@ -115,9 +106,12 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
   const spacerSentinelRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
+  const compactHero = useMediaQuery('(max-height: 500px)');
   const topOffset = preview ? PREVIEW_TOP_OFFSET : 0;
-  const collapsedExtra = (location.isMyLocation ? 108 : 90) + topOffset;
-  const spacerCss = `calc(var(--safe-top-pad) + ${HERO_SPACER + topOffset}px)`;
+  // Slightly roomier collapsed height to clear F3 typography (38px city + 24px subline).
+  const collapsedExtra = (compactHero ? (location.isMyLocation ? 96 : 76) : location.isMyLocation ? 118 : 96) + topOffset;
+  const heroSpacer = compactHero ? 204 : HERO_SPACER;
+  const spacerCss = `calc(var(--safe-top-pad) + ${heroSpacer + topOffset}px)`;
 
   // rAF-driven scroll → CSS vars (zero React re-renders while scrolling).
   //
@@ -134,30 +128,48 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
     const spacer = spacerRef.current;
     if (!pane || !root || !spacer) return;
     let raf = 0;
-    let collapsedPx = sentinelRef.current?.offsetHeight ?? 150;
-    let spacerPx = spacerSentinelRef.current?.offsetHeight ?? 400;
+    // Geometry comes from two CSS-sized sentinels. They can measure 0 when the effect runs before
+    // the stylesheet (and thus --safe-top-pad) has applied — seen in WebKit — so measurements are
+    // re-taken by a ResizeObserver and the unclipped state never depends on them: it keeps the
+    // CSS calc() values, and the clipped state is only entered with valid numbers.
+    let collapsedPx = 0;
+    let spacerPx = 0;
+    const measure = () => {
+      collapsedPx = sentinelRef.current?.offsetHeight ?? 0;
+      spacerPx = spacerSentinelRef.current?.offsetHeight ?? 0;
+    };
+    measure();
     let lastStuck = -1;
     let lastClip = -1;
     let lastSy = -1;
+    let lastExitO = -1;
     let clipped: boolean | null = null;
+    let fadeActive = false;
+    const lastMask = new WeakMap<HTMLElement, string>();
     const apply = () => {
       raf = 0;
+      const valid = collapsedPx > 0 && spacerPx > collapsedPx;
       const st = pane.scrollTop;
       const card = hourlyRef.current;
+      const rootTop = root.getBoundingClientRect().top;
       let stuck = 0;
       let clip = 0;
-      if (card) {
-        const top = card.getBoundingClientRect().top - root.getBoundingClientRect().top;
+      let exitO = 1;
+      if (card && valid) {
+        const cardRect = card.getBoundingClientRect();
+        const top = cardRect.top - rootTop;
         stuck = clamp01((collapsedPx - top) / 24);
         clip = Math.max(0, Math.min(400, Math.round(collapsedPx - top)));
+        exitO = stickyExitOpacity(cardRect.bottom - rootTop, collapsedPx);
       }
       const threshold = spacerPx - collapsedPx;
-      const nextClipped = clipped ? st > threshold - 1 : st > threshold + 1;
+      const nextClipped = !valid ? false : clipped ? st > threshold - 1 : st > threshold + 1;
       if (nextClipped !== clipped) {
         clipped = nextClipped;
         pane.style.top = clipped ? `${collapsedPx}px` : '0px';
-        spacer.style.height = clipped ? `${Math.max(0, spacerPx - collapsedPx)}px` : `${spacerPx}px`;
-        root.style.setProperty('--sticky-top', clipped ? '0px' : `${collapsedPx}px`);
+        spacer.style.height = clipped ? `${spacerPx - collapsedPx}px` : spacerCss;
+        if (clipped) root.style.setProperty('--sticky-top', '0px');
+        else root.style.removeProperty('--sticky-top');
       }
       const sy = Math.min(150, Math.max(0, st));
       if (sy !== lastSy) {
@@ -173,25 +185,55 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
         lastClip = clip;
         root.style.setProperty('--hourly-clip', `${clip}px`);
       }
+      if (exitO !== lastExitO) {
+        lastExitO = exitO;
+        root.style.setProperty('--hourly-exit-o', exitO.toFixed(3));
+      }
+      // Soft 26px fade under the collapsed hero (SPEC §5.1.1) without a pane mask: each glass
+      // element crossing the hero line masks *itself*. A mask on the element that owns the
+      // backdrop-filter keeps its blur (only masked *ancestors* become Backdrop Roots).
+      if (clipped || fadeActive) {
+        fadeActive = !!clipped;
+        const els = pane.querySelectorAll<HTMLElement>(FADE_SELECTOR);
+        const rects: DOMRect[] = [];
+        els.forEach((el) => rects.push(el.getBoundingClientRect()));
+        els.forEach((el, i) => {
+          const r = rects[i];
+          const mask = clipped
+            ? fadeMaskFor(r.top - rootTop, r.bottom - rootTop, collapsedPx, el.dataset.glass === 'sticky', stuck >= 1 && el.dataset.glass === 'hourly-body')
+            : '';
+          if (lastMask.get(el) === mask) return;
+          lastMask.set(el, mask);
+          el.style.maskImage = mask;
+          el.style.setProperty('-webkit-mask-image', mask || null);
+        });
+      }
     };
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(apply);
     };
     const onResize = () => {
-      collapsedPx = sentinelRef.current?.offsetHeight ?? collapsedPx;
-      spacerPx = spacerSentinelRef.current?.offsetHeight ?? spacerPx;
+      measure();
       clipped = null; // force geometry re-apply
       onScroll();
     };
     apply();
     pane.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onResize);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    if (sentinelRef.current) ro?.observe(sentinelRef.current);
+    if (spacerSentinelRef.current) ro?.observe(spacerSentinelRef.current);
+    // Content height changes (mode switch, late cards) move elements without a scroll event.
+    const contentRo = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onScroll) : null;
+    if (contentRef.current) contentRo?.observe(contentRef.current);
     return () => {
       pane.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onResize);
+      ro?.disconnect();
+      contentRo?.disconnect();
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [collapsedExtra, !!forecast]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [collapsedExtra, spacerCss, !!forecast]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onRefresh = useCallback(() => refresh(location.id), [refresh, location.id]);
 
@@ -233,45 +275,58 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
       {/* ---------------- Collapsing hero (sibling overlay, outside the mask) */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 z-30 px-6 text-center"
-        style={{ paddingTop: `calc(var(--safe-top-pad) + ${42 + topOffset}px)` }}
+        style={{ paddingTop: `calc(var(--safe-top-pad) + ${(compactHero ? 16 : 42) + topOffset}px)` }}
       >
-        <div style={{ transform: 'translate3d(0, var(--hero-y, 0px), 0)', willChange: 'transform' }}>
+        <div
+          style={{
+            transform: compactHero
+              ? 'translate3d(0, calc(var(--hero-y, 0px) * 0.35), 0)'
+              : 'translate3d(0, var(--hero-y, 0px), 0)',
+            willChange: 'transform',
+          }}
+        >
           {location.isMyLocation && (
-            <div className="mb-1 text-[14px] font-semibold uppercase leading-[1.2] tracking-[0.04em] text-white text-shadow-soft">
+            <div className={`mb-1 font-semibold uppercase leading-[1.2] tracking-[0.02em] text-white text-shadow-soft ${compactHero ? 'text-[13px]' : 'text-[17px]'}`}>
               My Location
             </div>
           )}
-          <h1 className="truncate text-[36px] font-normal leading-[1.12] tracking-[-0.015em] text-white text-shadow-hero">
+          <h1 className={`truncate font-normal leading-[1.12] tracking-normal text-white text-shadow-hero ${compactHero ? 'text-[28px]' : 'text-[38px]'}`}>
             {location.name}
           </h1>
           <div className="relative">
             <div
-              className="mb-1.5 mt-1 origin-top text-[length:clamp(76px,23vw,98px)] font-extralight leading-[0.98] tracking-[-0.03em] text-white tabular-nums text-shadow-temp"
-              style={{
-                opacity: 'var(--temp-o, 1)',
-                transform: 'scale(var(--temp-s, 1))',
-                fontVariationSettings: '"wght" 220',
-              }}
-              aria-label={temp != null ? `${temp} degrees` : undefined}
+              className={`origin-top leading-[0.98] tracking-[-0.03em] text-white tabular-nums text-shadow-temp ${
+                compactHero ? 'my-0.5 text-[length:clamp(54px,14vh,68px)]' : 'mb-1.5 mt-1 text-[length:clamp(76px,23vw,98px)]'
+              }`}
+              style={{ opacity: 'var(--temp-o, 1)', transform: 'scale(var(--temp-s, 1))', ...HERO_TEMP_WEIGHT }}
             >
               {temp != null ? (
-                <span className="relative inline-block">
-                  {temp}
-                  <span className="absolute left-full top-0 font-extralight">°</span>
-                </span>
+                <>
+                  <span className="relative inline-block" aria-hidden="true">
+                    {temp < 0 ? <span className="mr-[-0.04em]">-</span> : null}
+                    {Math.abs(temp)}
+                    <span className="absolute left-full top-0">°</span>
+                  </span>
+                  <span className="sr-only">{`${temp} degrees`}</span>
+                </>
+              ) : entry?.status === 'error' ? (
+                <>
+                  <span className="inline-block opacity-80" aria-hidden="true">—</span>
+                  <span className="sr-only">Unavailable</span>
+                </>
               ) : (
                 <span className="inline-block h-[96px] w-[96px] rounded-2xl skeleton align-middle opacity-50" />
               )}
             </div>
             <div
-              className="min-h-[26px] truncate text-[22px] font-medium leading-[1.2] tracking-[-0.01em] text-white text-shadow-soft"
+              className={`truncate font-medium leading-[1.2] tracking-[-0.01em] text-white text-shadow-soft ${compactHero ? 'min-h-[22px] text-[18px]' : 'min-h-[29px] text-[24px]'}`}
               style={{ opacity: 'var(--cond-o, 1)' }}
             >
               {condition}
             </div>
             {range && (
               <div
-                className="flex justify-center gap-2 text-[22px] font-medium leading-[1.2] tracking-[-0.01em] text-white tabular-nums text-shadow-soft"
+                className={`flex justify-center gap-[10px] font-medium leading-[1.2] tracking-[-0.01em] text-white tabular-nums text-shadow-soft ${compactHero ? 'text-[18px]' : 'text-[24px]'}`}
                 style={{ opacity: 'var(--hl-o, 1)' }}
               >
                 <span>H:{toDisplayTemp(range.maxC, tU)}°</span>
@@ -280,7 +335,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
             )}
             {/* compact subline `6° | Cloudy`, tucked directly below the city name */}
             <div
-              className="absolute inset-x-0 top-0 truncate text-[20px] font-medium leading-[1.2] tracking-[-0.01em] text-white/[0.92] tabular-nums text-shadow-soft"
+              className={`absolute inset-x-0 top-0 truncate font-medium leading-[1.2] tracking-[-0.01em] text-white/[0.92] tabular-nums text-shadow-soft ${compactHero ? 'text-[18px]' : 'text-[24px]'}`}
               style={{ opacity: 'var(--sub-o, 0)' }}
               aria-hidden="true"
             >
@@ -318,6 +373,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
                     alerts={forecast.alerts}
                     timeZone={forecast.timezone}
                     hour12={resolveTimeFormat(units.timeFormat) === '12h'}
+                    nowMs={nowMs}
                     onOpen={() => {
                       if (!preview) openSheet({ kind: 'warning', locationId: location.id });
                     }}
@@ -338,7 +394,9 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
                     <MapPreviewCard location={location} forecast={forecast} mode={forecastMode} onOpen={preview ? undefined : onOpenMap} />
                   </div>
                   <div className="mt-[10px]">
-                    <BentoGrid forecast={forecast} units={units} nowMs={nowMs} countryCode={location.countryCode} />
+                    <Suspense fallback={<div className="min-h-[660px]" aria-hidden="true" />}>
+                      <BentoGrid forecast={forecast} units={units} nowMs={nowMs} countryCode={location.countryCode} />
+                    </Suspense>
                   </div>
                 </>
               ) : entry?.status === 'error' ? (
@@ -370,7 +428,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
               className="px-4 pt-5 text-center"
               style={{ paddingBottom: preview ? 'calc(var(--safe-bottom-pad) + 24px)' : 'calc(var(--safe-bottom-pad) + 92px)' }}
             >
-              <p className="text-[13px] leading-snug text-white/75 tabular-nums">
+              <p className="text-[13px] leading-snug text-white/75 tabular-nums [overflow-wrap:anywhere]">
                 Weather for {location.name} ·{' '}
                 {entry?.offline ? `Offline · ${formatRelative(forecast.fetchedAt, nowMs)}` : `Updated ${formatRelative(forecast.fetchedAt, nowMs).replace(/^Just now$/, 'just now')}`}
               </p>
@@ -432,6 +490,7 @@ export function DetailPage() {
     setView,
     openMap,
     forecastMode,
+    nowMs,
   } = useApp();
 
   const foundIndex = locations.findIndex((l) => l.id === activeLocationId);
@@ -440,7 +499,16 @@ export function DetailPage() {
   const activeIndexRef = useRef(activeIndex);
   activeIndexRef.current = activeIndex;
   const programmaticTarget = useRef<number | null>(null);
+  const programmaticTimer = useRef<number | null>(null);
   const settleTimer = useRef<number | null>(null);
+
+  const clearProgrammatic = useCallback(() => {
+    programmaticTarget.current = null;
+    if (programmaticTimer.current) {
+      window.clearTimeout(programmaticTimer.current);
+      programmaticTimer.current = null;
+    }
+  }, []);
 
   // Make sure active±1 have full forecasts (deduped by the data layer).
   useEffect(() => {
@@ -461,10 +529,17 @@ export function DetailPage() {
     const current = Math.round(el.scrollLeft / w);
     const near = Math.abs(current - activeIndex) === 1;
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    programmaticTarget.current = activeIndex;
-    el.scrollTo({ left: target, behavior: near && !reduce ? 'smooth' : 'auto' });
-    if (!near || reduce) programmaticTarget.current = null;
-  }, [activeIndex, locations.length]);
+    if (near && !reduce) {
+      programmaticTarget.current = activeIndex;
+      if (programmaticTimer.current) window.clearTimeout(programmaticTimer.current);
+      // Fallback in case WebKit drops `scrollend` or interrupts a smooth scroll.
+      programmaticTimer.current = window.setTimeout(clearProgrammatic, 800);
+      el.scrollTo({ left: target, behavior: 'smooth' });
+    } else {
+      clearProgrammatic();
+      el.scrollTo({ left: target, behavior: 'auto' });
+    }
+  }, [activeIndex, locations.length, clearProgrammatic]);
 
   // Resize: snap back to the active slide without animation.
   useEffect(() => {
@@ -472,11 +547,14 @@ export function DetailPage() {
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
       const w = el.clientWidth;
-      if (w) el.scrollTo({ left: activeIndexRef.current * w, behavior: 'auto' });
+      if (w) {
+        clearProgrammatic();
+        el.scrollTo({ left: activeIndexRef.current * w, behavior: 'auto' });
+      }
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [clearProgrammatic]);
 
   const settle = useCallback(() => {
     const el = pagerRef.current;
@@ -485,13 +563,13 @@ export function DetailPage() {
     if (!w) return;
     const idx = Math.max(0, Math.min(locations.length - 1, Math.round(el.scrollLeft / w)));
     if (programmaticTarget.current != null) {
-      if (idx !== programmaticTarget.current && Math.abs(el.scrollLeft - programmaticTarget.current * w) > 2) return;
-      programmaticTarget.current = null;
+      if (idx !== programmaticTarget.current && Math.abs(el.scrollLeft - programmaticTarget.current * w) > 3) return;
+      clearProgrammatic();
     }
-    if (Math.abs(el.scrollLeft - idx * w) > 2) return; // not settled yet
+    if (Math.abs(el.scrollLeft - idx * w) > 3) return; // not settled yet
     const loc = locations[idx];
     if (loc && idx !== activeIndexRef.current) setActiveLocationId(loc.id);
-  }, [locations, setActiveLocationId]);
+  }, [locations, setActiveLocationId, clearProgrammatic]);
 
   useEffect(() => {
     const el = pagerRef.current;
@@ -505,14 +583,22 @@ export function DetailPage() {
       if (settleTimer.current) window.clearTimeout(settleTimer.current);
       settle();
     };
+    // User gesture immediately cancels any in-flight programmatic smooth-scroll guard.
+    el.addEventListener('pointerdown', clearProgrammatic, { passive: true });
+    el.addEventListener('touchstart', clearProgrammatic, { passive: true });
+    el.addEventListener('wheel', clearProgrammatic, { passive: true });
     el.addEventListener('scroll', onScroll, { passive: true });
     if (supportsScrollEnd) el.addEventListener('scrollend', onEnd);
     return () => {
+      el.removeEventListener('pointerdown', clearProgrammatic);
+      el.removeEventListener('touchstart', clearProgrammatic);
+      el.removeEventListener('wheel', clearProgrammatic);
       el.removeEventListener('scroll', onScroll);
       if (supportsScrollEnd) el.removeEventListener('scrollend', onEnd);
       if (settleTimer.current) window.clearTimeout(settleTimer.current);
+      clearProgrammatic();
     };
-  }, [settle]);
+  }, [settle, clearProgrammatic]);
 
   const names = useMemo(() => locations.map((l) => l.name), [locations]);
   const hasMyLocation = locations[0]?.isMyLocation ?? false;
@@ -533,9 +619,12 @@ export function DetailPage() {
     else setView('list');
   }, [isWide, setSidebarOpen, setView]);
 
+  // DetailPage provides the <main> landmark itself (App's split-view wrapper is a plain div).
+  const Root = 'main';
+
   if (locations.length === 0) {
     return (
-      <div className="relative flex h-full w-full items-center justify-center px-8 text-center list-canvas">
+      <Root className="relative flex h-full w-full items-center justify-center px-8 text-center list-canvas">
         <div>
           <p className="text-[17px] text-white/85">No locations yet.</p>
           <button
@@ -546,12 +635,12 @@ export function DetailPage() {
             Open city list
           </button>
         </div>
-      </div>
+      </Root>
     );
   }
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#2B3344]">
+    <Root className="relative h-full w-full overflow-hidden bg-[#2B3344]">
       <div
         ref={pagerRef}
         className="no-scrollbar flex h-full w-full overflow-x-auto overflow-y-hidden"
@@ -561,6 +650,7 @@ export function DetailPage() {
           scrollbarWidth: 'none',
           WebkitOverflowScrolling: 'touch',
         }}
+        role="region"
         aria-roledescription="carousel"
         aria-label="Locations"
       >
@@ -573,10 +663,17 @@ export function DetailPage() {
               style={{ scrollSnapAlign: 'start', scrollSnapStop: 'always' }}
               aria-hidden={i !== activeIndex}
               inert={i !== activeIndex ? true : undefined}
+              role="group"
               aria-roledescription="slide"
               aria-label={`${loc.name}, ${i + 1} of ${locations.length}`}
             >
-              {mounted && <CityDetail location={loc} entry={forecasts[loc.id]} active={i === activeIndex} />}
+              {mounted ? (
+                <CityDetail location={loc} entry={forecasts[loc.id]} active={i === activeIndex} />
+              ) : (
+                // Fast multi-page swipes pass slides outside the mounted window: paint their sky
+                // gradient (cheap, static) instead of a blank slab.
+                <div className="absolute inset-0" style={{ background: skyGradient(getSkyTheme(forecasts[loc.id]?.forecast ?? null, nowMs)) }} />
+              )}
             </div>
           );
         })}
@@ -591,6 +688,6 @@ export function DetailPage() {
         onList={onList}
         showList={!(isWide && sidebarOpen)}
       />
-    </div>
+    </Root>
   );
 }

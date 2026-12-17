@@ -1,5 +1,6 @@
 import type { UnitPreferences } from '../types';
 import { useApp } from '../state/AppContext';
+import { windUnitLabel } from '../utils/units';
 import { Sheet } from './Sheet';
 import { Section, Segmented, type SegmentOption } from './sheetUi';
 
@@ -8,11 +9,11 @@ const TEMP: SegmentOption<UnitPreferences['temperature']>[] = [
   { value: 'F', label: '°F', ariaLabel: 'Fahrenheit' },
 ];
 const WIND: SegmentOption<UnitPreferences['wind']>[] = [
-  { value: 'kmh', label: 'km/h' },
-  { value: 'mph', label: 'mph' },
-  { value: 'ms', label: 'm/s' },
-  { value: 'kt', label: 'kt', ariaLabel: 'knots' },
-  { value: 'bft', label: 'bft', ariaLabel: 'Beaufort' },
+  { value: 'kmh', label: windUnitLabel('kmh') },
+  { value: 'mph', label: windUnitLabel('mph') },
+  { value: 'ms', label: windUnitLabel('ms') },
+  { value: 'kt', label: windUnitLabel('kt'), ariaLabel: 'knots' },
+  { value: 'bft', label: windUnitLabel('bft'), ariaLabel: 'Beaufort' },
 ];
 const PRECIP: SegmentOption<UnitPreferences['precipitation']>[] = [
   { value: 'mm', label: 'mm', ariaLabel: 'millimetres' },

@@ -4,7 +4,7 @@ import type { DailyPoint, WeatherIconId } from '../types';
 import { useApp } from '../state/AppContext';
 import { compareModels, type CompareModelId } from '../services/weather';
 import { formatPrecipTotal, roundTo5, toDisplayTemp, toDisplayWind, windUnitLabel } from '../utils/units';
-import { formatLongDate, weekdayShort } from '../utils/time';
+import { formatLongDate, localDateIso, weekdayShort } from '../utils/time';
 import { WeatherIcon } from './icons/WeatherIcons';
 import { Sheet } from './Sheet';
 import { GlassButton } from './sheetUi';
@@ -19,7 +19,7 @@ const SHORT_LABEL: Record<CompareModelId, string> = {
 
 /** Compare Sources sheet (SPEC §5.4.3): ECMWF IFS vs DWD ICON vs NOAA GFS, Today + 4 days. */
 export function CompareSourcesSheet() {
-  const { sheet, closeSheet, locations, settings } = useApp();
+  const { sheet, closeSheet, locations, settings, nowMs } = useApp();
   const open = sheet?.kind === 'compare';
   const locationId = sheet?.kind === 'compare' ? sheet.locationId : '';
   const location = locations.find((l) => l.id === locationId);
@@ -34,6 +34,7 @@ export function CompareSourcesSheet() {
   useEffect(() => {
     if (!open || lat == null || lon == null) return;
     const ctrl = new AbortController();
+    setData(null);
     setLoading(true);
     setError(null);
     compareModels(lat, lon, ctrl.signal)
@@ -54,8 +55,10 @@ export function CompareSourcesSheet() {
 
   const u = settings.units;
   const models = data ?? [];
-  // Dates come from the first model with data (index 0 = today in the city's timezone).
-  const dates = (models.find((m) => m.days.length > 0)?.days ?? []).slice(0, 5).map((d) => d.date);
+  const today = location ? localDateIso(nowMs, location.timezone) : null;
+  // Dates come from the first model with data, starting from city-local today when present.
+  const allDates = (models.find((m) => m.days.length > 0)?.days ?? []).map((d) => d.date);
+  const dates = (today ? allDates.filter((d) => d >= today) : allDates).slice(0, 5);
 
   return (
     <Sheet
@@ -79,16 +82,16 @@ export function CompareSourcesSheet() {
         </div>
       ) : (
         <div className="mt-1 flex flex-col gap-3">
-          {dates.map((date, dayIdx) => (
-            <section key={date} className="rounded-[16px] border border-white/[0.06] bg-white/[0.08] p-3.5" aria-label={formatLongDate(date)}>
+          {dates.map((date) => (
+            <section key={date} className="rounded-[16px] border border-white/[0.06] bg-white/[0.08] p-3" aria-label={formatLongDate(date)}>
               <h3 className="mb-2 flex items-baseline gap-2">
-                <span className="text-[17px] font-semibold text-white">{dayIdx === 0 ? 'Today' : weekdayShort(date)}</span>
-                <span className="text-[13px] text-white/55">{formatLongDate(date).split(', ')[1]}</span>
+                <span className="text-[17px] font-semibold text-white">{date === today ? 'Today' : weekdayShort(date)}</span>
+                <span className="text-[13px] text-white/65">{formatLongDate(date).split(', ')[1]}</span>
               </h3>
               <table className="w-full table-fixed border-collapse text-right tabular-nums">
                 <thead>
-                  <tr className="text-[12px] font-semibold tracking-[0.02em] text-white/60 uppercase">
-                    <th scope="col" className="w-[30%] pb-1.5 text-left font-semibold">
+                  <tr className="text-[12px] font-semibold tracking-[0.02em] text-white/65 uppercase">
+                    <th scope="col" className="w-[26%] pb-1.5 text-left font-semibold">
                       <span className="sr-only">Metric</span>
                     </th>
                     {models.map((m) => (
@@ -98,9 +101,11 @@ export function CompareSourcesSheet() {
                     ))}
                   </tr>
                 </thead>
-                <tbody className="text-[15px] text-white">
+                <tbody className="text-[14px] text-white">
                   <tr>
-                    <th scope="row" className="py-1 text-left text-[13px] font-medium text-white/62"></th>
+                    <th scope="row" className="py-1 text-left text-[13px] font-medium text-white/65">
+                      <span className="sr-only">Condition</span>
+                    </th>
                     {models.map((m) => {
                       const d = m.days.find((x) => x.date === date);
                       return (
@@ -119,14 +124,14 @@ export function CompareSourcesSheet() {
                     {models.map((m) => {
                       const d = m.days.find((x) => x.date === date);
                       return (
-                        <td key={m.model} className="py-1.5">
+                        <td key={m.model} className="py-1.5 whitespace-nowrap">
                           {d ? (
                             <>
                               {toDisplayTemp(d.tempMaxC, u.temperature)}°
-                              <span className="text-white/52"> / {toDisplayTemp(d.tempMinC, u.temperature)}°</span>
+                              <span className="text-white/65">/{toDisplayTemp(d.tempMinC, u.temperature)}°</span>
                             </>
                           ) : (
-                            <span className="text-white/40">—</span>
+                            <span className="text-white/50">—</span>
                           )}
                         </td>
                       );
@@ -138,7 +143,7 @@ export function CompareSourcesSheet() {
                       const d = m.days.find((x) => x.date === date);
                       const txt = d ? formatPrecipTotal(d.precipSumMm, u.precipitation) : null;
                       return (
-                        <td key={m.model} className={`py-1.5 ${d && d.precipSumMm < 0.2 ? 'text-white/45' : ''}`}>
+                        <td key={m.model} className={`py-1.5 whitespace-nowrap ${d && d.precipSumMm < 0.2 ? 'text-white/62' : ''}`}>
                           {txt ?? <span className="text-white/40">—</span>}
                         </td>
                       );
@@ -150,7 +155,7 @@ export function CompareSourcesSheet() {
                       const d = m.days.find((x) => x.date === date);
                       const pct = d?.precipProbMaxPct;
                       return (
-                        <td key={m.model} className={`py-1.5 ${pct ? 'text-[#54DFFF]' : 'text-white/45'}`}>
+                        <td key={m.model} className={`py-1.5 whitespace-nowrap ${pct ? 'text-[#54DFFF]' : 'text-white/62'}`}>
                           {pct == null ? '—' : `${roundTo5(pct)}%`}
                         </td>
                       );
@@ -159,7 +164,7 @@ export function CompareSourcesSheet() {
                   <tr className="border-t border-white/8">
                     <th scope="row" className="py-1.5 text-left text-[13px] font-medium text-white/62">
                       Max Wind
-                      <span className="block text-[12px] font-normal text-white/45">{windUnitLabel(u.wind)}</span>
+                      <span className="block text-[12px] font-normal text-white/62">{windUnitLabel(u.wind)}</span>
                     </th>
                     {models.map((m) => {
                       const d = m.days.find((x) => x.date === date);
@@ -174,7 +179,7 @@ export function CompareSourcesSheet() {
               </table>
             </section>
           ))}
-          <p className="px-1 text-[12px] leading-snug text-white/50">
+          <p className="px-1 text-[12px] leading-snug text-white/62">
             {models.map((m) => m.label).join(' · ')} — fetched in one Open-Meteo request (CC BY 4.0). Pick a favourite
             under Data Source.
           </p>

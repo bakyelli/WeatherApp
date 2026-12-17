@@ -18,6 +18,7 @@ import {
   localIsoFromEpoch,
   msToKmh,
   num,
+  ProviderHttpError,
   requireKey,
   resolveTimezone,
   trimDaily,
@@ -128,8 +129,9 @@ function checkRateLimit(nowMs: number): void {
     const raw = localStorage.getItem(RATE_KEY);
     const calls = (raw ? (JSON.parse(raw) as number[]) : []).filter((t) => nowMs - t < 3_600_000);
     if (calls.length >= HOURLY_CAP) {
-      const waitMin = Math.ceil((3_600_000 - (nowMs - Math.min(...calls))) / 60000);
-      throw new Error(`${NAME}: hourly cap (25/h) reached — try again in ${waitMin} min`);
+      const waitMs = 3_600_000 - (nowMs - Math.min(...calls));
+      const waitMin = Math.ceil(waitMs / 60000);
+      throw new ProviderHttpError(429, `${NAME}: hourly cap (25/h) reached — try again in ${waitMin} min`, waitMs);
     }
     calls.push(nowMs);
     localStorage.setItem(RATE_KEY, JSON.stringify(calls));

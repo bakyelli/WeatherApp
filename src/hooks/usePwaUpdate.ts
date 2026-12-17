@@ -9,9 +9,11 @@ import {
   type ReactNode,
 } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
+import { updateReloadPolicy } from '../lib/pwaPolicy';
 
 const AUTO_CHECK_MIN_GAP_MS = 60_000;
 const PERIODIC_CHECK_MS = 30 * 60_000;
+const BOOT_AT = typeof performance !== 'undefined' ? performance.now() : 0;
 
 export interface PwaUpdateState {
   updateAvailable: boolean;
@@ -60,6 +62,25 @@ function usePwaUpdateState(): PwaUpdateState {
       if (registration) {
         registrationRef.current = registration;
       }
+    },
+    // Without this, vite-plugin-pwa force-reloads the page the moment a new build activates,
+    // even mid-scroll or with a sheet open.
+    onNeedReload() {
+      setControllerUpdated(true);
+      const policy = updateReloadPolicy({
+        hidden: document.visibilityState === 'hidden',
+        msSinceBoot: performance.now() - BOOT_AT,
+      });
+      if (policy === 'now') {
+        window.location.reload();
+        return;
+      }
+      const onHidden = () => {
+        if (document.visibilityState !== 'hidden') return;
+        document.removeEventListener('visibilitychange', onHidden);
+        window.location.reload();
+      };
+      document.addEventListener('visibilitychange', onHidden);
     },
   });
 

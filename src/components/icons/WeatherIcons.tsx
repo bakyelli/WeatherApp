@@ -57,22 +57,27 @@ interface CloudProps {
   gap?: number;
 }
 
-/** Base cloud occupies x 4..24, y 6..21.5 at scale 1 (flat bottom, small left bump, big right bump). */
-function Cloud({ cx = 14, top = 6, s = 1, color = WHITE, gap }: CloudProps) {
+/**
+ * Base cloud: SF Symbols `cloud.fill` proportions (aspect ≈ 1.55; small left lobe, big
+ * centre-left dome, medium right lobe, flat bottom) — occupies x 2..26, y 5..20.5 at scale 1
+ * (mapped so `(14.5, 5)` sits at `(cx, top)`). Shared by every cloud glyph and the switcher.
+ */
+function Cloud({ cx = 14, top = 5, s = 1, color = WHITE, gap }: CloudProps) {
   const grow = gap
     ? { stroke: color, strokeWidth: (gap * 2) / s, strokeLinejoin: 'round' as const }
     : undefined;
   return (
-    <g transform={`translate(${cx} ${top}) scale(${s}) translate(-14 -6)`} fill={color} {...grow}>
-      <rect x={4} y={14} width={20} height={7.5} rx={3.75} />
-      <circle cx={9.8} cy={14.9} r={4.3} />
-      <circle cx={16.5} cy={12} r={6} />
+    <g transform={`translate(${cx} ${top}) scale(${s}) translate(-14.5 -5)`} fill={color} {...grow}>
+      <circle cx={7} cy={16} r={4.5} />
+      <circle cx={13.5} cy={12} r={7} />
+      <circle cx={21.5} cy={15.5} r={5} />
+      <rect x={7} y={15} width={14.5} height={5.5} />
     </g>
   );
 }
 
-/** Cloud placement used by every precipitation glyph (x 2.5..25.5, y 1..18.8). */
-const PRECIP_CLOUD = { cx: 14, top: 1, s: 1.15 } as const;
+/** Cloud placement used by every precipitation glyph (x 2.5..25.5, y 2..16.9). */
+const PRECIP_CLOUD = { cx: 14, top: 2, s: 0.96 } as const;
 
 /** Renders `children` with `cut` (drawn in black) knocked out of it. */
 function Knockout({ id, cut, children }: { id: string; cut: ReactNode; children: ReactNode }) {
@@ -170,12 +175,12 @@ function Sparkle({ x, y, s, color = MOON }: { x: number; y: number; s: number; c
 }
 
 /** Short slanted raindrop starting at (x, y). */
-function Drop({ x, y, len = 2.8, width = 1.7 }: { x: number; y: number; len?: number; width?: number }) {
+function Drop({ x, y, len = 3.2, width = 1.3 }: { x: number; y: number; len?: number; width?: number }) {
   return (
     <line
       x1={x}
       y1={y}
-      x2={round(x - len * 0.38)}
+      x2={round(x - len * 0.47)}
       y2={round(y + len)}
       stroke={RAIN}
       strokeWidth={width}
@@ -225,7 +230,7 @@ function BigFlake({ cx = 14, cy = 14, r = 10.2 }: { cx?: number; cy?: number; r?
     }
   }
   return (
-    <g stroke={WHITE} strokeWidth={1.8} strokeLinecap="round">
+    <g stroke={WHITE} strokeWidth={1.05} strokeLinecap="round">
       {parts}
     </g>
   );
@@ -261,31 +266,31 @@ function glyph(id: WeatherIconId, uid: string): ReactNode {
     case 'cloud-sun-fill':
       return (
         <>
-          <Knockout id={uid} cut={<Cloud cx={16.4} top={10.6} s={1} color="#000" gap={1.5} />}>
-            <circle cx={9.8} cy={10.2} r={4.6} fill={SUN} />
-            <Rays cx={9.8} cy={10.2} r1={6.7} r2={8.9} width={1.8} skip={[0, 1, 2]} />
+          <Knockout id={uid} cut={<Cloud cx={15.8} top={10.8} s={0.86} color="#000" gap={1.5} />}>
+            <circle cx={9.4} cy={10} r={4.5} fill={SUN} />
+            <Rays cx={9.4} cy={10} r1={6.6} r2={8.7} width={1.75} skip={[0, 1, 2]} />
           </Knockout>
-          <Cloud cx={16.4} top={10.6} s={1} />
+          <Cloud cx={15.8} top={10.8} s={0.86} />
         </>
       );
     case 'cloud-moon-fill':
       return (
         <>
-          <Knockout id={uid} cut={<Cloud cx={12.4} top={11} s={1} color="#000" gap={1.5} />}>
-            <Crescent id={`${uid}m`} cx={19.6} cy={8.6} r={6.6} ox={15.2} oy={7.4} or={5.7} />
+          <Knockout id={uid} cut={<Cloud cx={12} top={11.4} s={0.86} color="#000" gap={1.6} />}>
+            <Crescent id={`${uid}m`} cx={20.2} cy={8} r={6.1} ox={15.8} oy={6.6} or={5.2} />
           </Knockout>
-          <Cloud cx={12.4} top={11} s={1} />
+          <Cloud cx={12} top={11.4} s={0.86} />
         </>
       );
     case 'cloud-fill':
-      return <Cloud cx={14} top={4} s={1.3} />;
+      return <Cloud cx={14} top={5.4} s={1.06} />;
     case 'cloud-fog-fill':
       return (
         <>
-          <Cloud {...PRECIP_CLOUD} />
-          <g stroke={WHITE} strokeWidth={2.1} strokeLinecap="round">
-            <line x1={4} y1={21.6} x2={24} y2={21.6} />
-            <line x1={7.5} y1={25.6} x2={20.5} y2={25.6} />
+          <Cloud cx={14} top={3} s={0.98} />
+          <g stroke={WHITE} strokeWidth={2} strokeLinecap="round">
+            <line x1={3.2} y1={21.4} x2={24.8} y2={21.4} />
+            <line x1={6.2} y1={25.4} x2={21.8} y2={25.4} />
           </g>
         </>
       );
@@ -293,31 +298,32 @@ function glyph(id: WeatherIconId, uid: string): ReactNode {
       return (
         <>
           <Cloud {...PRECIP_CLOUD} />
-          <Drop x={9.8} y={21} len={1.1} width={1.9} />
-          <Drop x={14.4} y={21} len={1.1} width={1.9} />
-          <Drop x={19} y={21} len={1.1} width={1.9} />
-          <Drop x={12.1} y={24.8} len={1.1} width={1.9} />
-          <Drop x={16.7} y={24.8} len={1.1} width={1.9} />
+          <Drop x={9.8} y={21} len={1.3} width={1.4} />
+          <Drop x={14.4} y={21} len={1.3} width={1.4} />
+          <Drop x={19} y={21} len={1.3} width={1.4} />
+          <Drop x={12.1} y={24.8} len={1.3} width={1.4} />
+          <Drop x={16.7} y={24.8} len={1.3} width={1.4} />
         </>
       );
     case 'cloud-rain-fill':
       return (
         <>
           <Cloud {...PRECIP_CLOUD} />
-          <Drop x={9.8} y={20.6} len={2.3} />
-          <Drop x={14.4} y={20.6} len={2.3} />
-          <Drop x={19} y={20.6} len={2.3} />
-          <Drop x={12.1} y={24.4} len={2.3} />
-          <Drop x={16.7} y={24.4} len={2.3} />
+          <Drop x={10.2} y={20.6} />
+          <Drop x={14.8} y={20.6} />
+          <Drop x={19.4} y={20.6} />
+          <Drop x={12.6} y={24.6} />
+          <Drop x={17.2} y={24.6} />
         </>
       );
     case 'cloud-heavyrain-fill':
       return (
         <>
           <Cloud {...PRECIP_CLOUD} />
-          <Drop x={9.8} y={20.4} len={6.4} width={1.9} />
-          <Drop x={14.4} y={20.4} len={6.4} width={1.9} />
-          <Drop x={19} y={20.4} len={6.4} width={1.9} />
+          <Drop x={8.6} y={20.4} len={6.4} width={1.4} />
+          <Drop x={12.6} y={20.4} len={6.4} width={1.4} />
+          <Drop x={16.6} y={20.4} len={6.4} width={1.4} />
+          <Drop x={20.6} y={20.4} len={6.4} width={1.4} />
         </>
       );
     case 'cloud-sleet-fill':
@@ -372,7 +378,7 @@ function glyph(id: WeatherIconId, uid: string): ReactNode {
         </>
       );
     default:
-      return <Cloud cx={14} top={4} s={1.3} />;
+      return <Cloud cx={14} top={5.4} s={1.06} />;
   }
 }
 
@@ -433,10 +439,10 @@ export function SwitcherCloudSun({ active, size = 26, className }: SwitcherProps
   const uid = useSvgId();
   return (
     <SvgShell size={size} className={className}>
-      <Knockout id={uid} cut={<Cloud cx={12.2} top={9.2} s={1.04} color="#000" gap={1.5} />}>
-        <circle cx={20} cy={8.8} r={5} fill={active ? SUN : WHITE} />
+      <Knockout id={uid} cut={<Cloud cx={11.8} top={10.2} s={0.9} color="#000" gap={1.5} />}>
+        <circle cx={20.2} cy={8.8} r={4.8} fill={active ? SUN : WHITE} />
       </Knockout>
-      <Cloud cx={12.2} top={9.2} s={1.04} />
+      <Cloud cx={11.8} top={10.2} s={0.9} />
     </SvgShell>
   );
 }
@@ -474,18 +480,22 @@ interface PlainIconProps {
 function SunEvent({ up, size, className, label }: PlainIconProps & { up: boolean; size: number }) {
   const shaft = 'M14 4.4V13.4';
   const head = up ? 'M10.9 7.5L14 4.4L17.1 7.5' : 'M10.9 10.3L14 13.4L17.1 10.3';
-  const rays: ReactNode[] = [];
-  for (const deg of [168, 128, 52, 12]) {
+  // SF sunrise/sunset.fill: two level side rays at the top of the half-sun + two diagonals.
+  const rays: ReactNode[] = [
+    <line key="l" x1={4.4} y1={17.6} x2={6.8} y2={17.6} />,
+    <line key="r" x1={21.2} y1={17.6} x2={23.6} y2={17.6} />,
+  ];
+  for (const deg of [135, 45]) {
     const a = (deg * Math.PI) / 180;
     const c = Math.cos(a);
-    const s = Math.sin(a);
+    const sn = Math.sin(a);
     rays.push(
       <line
         key={deg}
         x1={round(14 + c * 7.2)}
-        y1={round(22.4 - s * 7.2)}
-        x2={round(14 + c * 9.7)}
-        y2={round(22.4 - s * 9.7)}
+        y1={round(22.4 - sn * 7.2)}
+        x2={round(14 + c * 9.5)}
+        y2={round(22.4 - sn * 9.5)}
       />,
     );
   }
@@ -496,7 +506,7 @@ function SunEvent({ up, size, className, label }: PlainIconProps & { up: boolean
         <g stroke={SUN} strokeWidth={1.5} strokeLinecap="round">
           {rays}
         </g>
-        <line x1={3.6} y1={24.6} x2={24.4} y2={24.6} stroke={WHITE} strokeWidth={1.5} strokeLinecap="round" />
+        <line x1={2.2} y1={24.6} x2={25.8} y2={24.6} stroke={WHITE} strokeWidth={1.5} strokeLinecap="round" />
         <g fill="none" stroke={WHITE} strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round">
           <path d={shaft} />
           <path d={head} />
@@ -537,6 +547,73 @@ export function WarningTriangleIcon({ size = 16, color = WHITE, className, label
         mask={`url(#${uid})`}
       />
     </SvgShell>
+  );
+}
+
+/**
+ * SVG path of the lit part of a moon disc (centre `c`, radius `r`) for phase 0..1
+ * (0 new, .25 first quarter, .5 full, .75 last quarter); northern-hemisphere view
+ * (waxing = right side lit). Returns '' at new moon. Exported for tests.
+ */
+export function moonLitPath(phase: number, c: number, r: number): string {
+  const p = ((phase % 1) + 1) % 1;
+  const illum = (1 - Math.cos(p * 2 * Math.PI)) / 2;
+  if (illum < 0.005) return '';
+  const f = (n: number) => n.toFixed(3);
+  if (illum > 0.995) return `M${f(c)} ${f(c - r)}A${f(r)} ${f(r)} 0 1 1 ${f(c)} ${f(c + r)}A${f(r)} ${f(r)} 0 1 1 ${f(c)} ${f(c - r)}Z`;
+  const waxing = p < 0.5;
+  const rx = Math.abs(Math.cos(p * 2 * Math.PI)) * r;
+  // Outer limb: top → bottom along the lit side.
+  const limbSweep = waxing ? 1 : 0;
+  // Terminator: bottom → top; crescents bulge toward the lit side, gibbous toward the dark side.
+  const crescent = illum < 0.5;
+  const termSweep = waxing ? (crescent ? 0 : 1) : crescent ? 1 : 0;
+  return `M${f(c)} ${f(c - r)}A${f(r)} ${f(r)} 0 0 ${limbSweep} ${f(c)} ${f(c + r)}A${f(rx)} ${f(r)} 0 0 ${termSweep} ${f(c)} ${f(c - r)}Z`;
+}
+
+/** Moon phase glyph: dim full disc + lit portion with a soft glow (mirrored in the southern hemisphere). */
+export function MoonPhaseGlyph({
+  phase,
+  size = 56,
+  southern = false,
+  className,
+  label,
+}: {
+  phase: number;
+  size?: number;
+  southern?: boolean;
+  className?: string;
+  label?: string;
+}) {
+  const uid = useSvgId();
+  const d = moonLitPath(phase, 14, 12);
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 28 28"
+      className={className}
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+    >
+      <defs>
+        <radialGradient id={`${uid}-lit`} cx="42%" cy="38%" r="70%">
+          <stop offset="0%" stopColor="#FFFDF4" />
+          <stop offset="100%" stopColor="#D9D6CC" />
+        </radialGradient>
+      </defs>
+      <circle cx={14} cy={14} r={12} fill="rgba(255,255,255,0.13)" />
+      <circle cx={14} cy={14} r={12} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth={0.5} />
+      {d && (
+        <path
+          d={d}
+          fill={`url(#${uid}-lit)`}
+          transform={southern ? 'translate(28 0) scale(-1 1)' : undefined}
+          style={{ filter: 'drop-shadow(0 0 1.6px rgba(255,250,230,0.45))' }}
+        />
+      )}
+    </svg>
   );
 }
 

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { Bell, Check, Layers, MessageSquareWarning, Pencil } from 'lucide-react';
 import { useApp } from '../state/AppContext';
-import { useBackHandler } from '../utils/backNavigation';
 import { PROVIDER_CATALOG } from '../services/weather';
 
 export interface ListMenuProps {
@@ -15,7 +14,7 @@ export interface ListMenuProps {
 /** Three ascending outline bars (IMG_0092 `Units` glyph). */
 function UnitsBarsIcon() {
   return (
-    <svg width="26" height="20" viewBox="0 0 26 20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+    <svg width="26" height="22" viewBox="0 0 26 20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
       <rect x="1.5" y="10" width="6" height="8.5" rx="1.6" />
       <rect x="10" y="6" width="6" height="12.5" rx="1.6" />
       <rect x="18.5" y="1.5" width="6" height="17" rx="1.6" />
@@ -26,7 +25,7 @@ function UnitsBarsIcon() {
 function BellWithDot() {
   return (
     <span className="relative inline-flex">
-      <Bell size={20} strokeWidth={1.8} aria-hidden="true" />
+      <Bell size={22} strokeWidth={1.8} aria-hidden="true" />
       <span
         className="absolute -top-[1px] right-[1px] h-[7px] w-[7px] rounded-full bg-white"
         style={{ boxShadow: '0 0 0 1.5px rgba(56,62,70,0.95)' }}
@@ -62,9 +61,9 @@ function MenuItem({ icon, label, subtitle, checked, radio, onSelect }: ItemProps
         {icon}
       </span>
       <span className="ml-[12px] min-w-0 flex-1">
-        <span className="block text-[17px] font-normal leading-[1.25]">{label}</span>
+        <span className="block text-[20px] font-normal leading-[1.2]">{label}</span>
         {subtitle ? (
-          <span className="mt-[1px] block truncate text-[13px] leading-[1.2] text-white/55">{subtitle}</span>
+          <span className="mt-[2px] block truncate text-[13px] leading-[1.2] text-white/65">{subtitle}</span>
         ) : null}
       </span>
     </button>
@@ -84,7 +83,7 @@ export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(false);
 
-  useBackHandler(open, onClose, 50);
+  // Back handler (priority 50) is registered eagerly in ListPage so Back during lazy chunk load still works.
 
   useEffect(() => {
     if (!open) {
@@ -142,18 +141,24 @@ export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
 
   return (
     <>
-      <div className={`${posClass} inset-0 z-[59]`} aria-hidden="true" onClick={onClose} onContextMenu={(e) => e.preventDefault()} />
+      {/* Scrim is always viewport-fixed so a tap on the split-view detail pane also dismisses the menu. */}
+      <div className="fixed inset-0 z-[59]" aria-hidden="true" onClick={onClose} onContextMenu={(e) => e.preventDefault()} />
       <div
         ref={menuRef}
         role="menu"
         aria-label="Weather options"
         onKeyDown={onKeyDown}
-        className={`${posClass} liquid-glass-menu z-[60] overflow-hidden py-[10px]`}
+        className={`${posClass} liquid-glass-menu z-[60] overflow-x-hidden overflow-y-auto overscroll-contain py-[10px]`}
         style={{
           top: 'var(--safe-top-pad)',
-          right: 20,
+          right: position === 'fixed' ? 'max(20px, env(safe-area-inset-right, 0px))' : 16,
           width: 252,
           maxWidth: 'calc(100% - 32px)',
+          // Landscape phones (≈390px tall): scroll inside the menu instead of running off-screen.
+          maxHeight:
+            position === 'fixed'
+              ? 'calc(100dvh - var(--safe-top-pad) - var(--safe-bottom-pad, 0px) - 12px)'
+              : 'calc(100% - var(--safe-top-pad) - 12px)',
           borderRadius: 32,
           transformOrigin: 'top right',
           transform: shown ? 'scale(1)' : 'scale(0.88)',
@@ -163,7 +168,7 @@ export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
       >
         <div role="group">
           <MenuItem
-            icon={<Pencil size={20} strokeWidth={1.8} />}
+            icon={<Pencil size={22} strokeWidth={1.8} />}
             label="Edit List"
             onSelect={run(() => setEditMode(true))}
           />
@@ -174,14 +179,14 @@ export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
           <MenuItem
             radio
             checked={tempUnit === 'C'}
-            icon={<span className="text-[20px] font-medium leading-none">°C</span>}
+            icon={<span className="text-[22px] font-medium leading-none">°C</span>}
             label="Celsius"
             onSelect={run(() => setTemp('C'))}
           />
           <MenuItem
             radio
             checked={tempUnit === 'F'}
-            icon={<span className="text-[20px] font-medium leading-none">°F</span>}
+            icon={<span className="text-[22px] font-medium leading-none">°F</span>}
             label="Fahrenheit"
             onSelect={run(() => setTemp('F'))}
           />
@@ -190,7 +195,7 @@ export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
         <div role="group">
           <MenuItem icon={<UnitsBarsIcon />} label="Units" onSelect={run(() => openSheet({ kind: 'units' }))} />
           <MenuItem
-            icon={<Layers size={20} strokeWidth={1.8} />}
+            icon={<Layers size={22} strokeWidth={1.8} />}
             label="Data Source"
             subtitle={providerName}
             onSelect={run(() => openSheet({ kind: 'dataSource' }))}
@@ -199,7 +204,7 @@ export function ListMenu({ open, onClose, position = 'fixed' }: ListMenuProps) {
         <Divider />
         <div role="group">
           <MenuItem
-            icon={<MessageSquareWarning size={21} strokeWidth={1.8} />}
+            icon={<MessageSquareWarning size={22} strokeWidth={1.8} />}
             label="Report an Issue"
             onSelect={run(() => openSheet({ kind: 'report' }))}
           />

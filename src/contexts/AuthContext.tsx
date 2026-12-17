@@ -1,11 +1,14 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import {
+  browserPopupRedirectResolver,
   getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
@@ -19,7 +22,19 @@ import {
   auth,
   googleProvider,
   isFirebaseConfigured,
+  resetFirestore,
 } from '../lib/firebase';
+import {
+  POPUP_FALLBACK_CODES,
+  REDIRECT_PENDING_KEY,
+  authErrorMessage,
+  chooseSignInMethod,
+  detectStandalone,
+  errorCode,
+  isRedirectPending,
+} from '../lib/authFlow';
+import { clearCloudMirror } from '../services/storage';
+import { clearForecastCache } from '../services/cache';
 
 export interface AuthState {
   uid: string | null;
@@ -29,6 +44,8 @@ export interface AuthState {
   /** Verified admin email (may write shared /appConfig/secrets). Always false in local preview. */
   isAdmin: boolean;
   loading: boolean;
+  /** True while a popup is open or the app is navigating to / returning from Google. */
+  signingIn: boolean;
   isCloudMode: boolean;
   accessDenied: boolean;
   authError: string | null;
@@ -38,53 +55,135 @@ export interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+function readPendingRedirect(): boolean {
+  try {
+    return isRedirectPending(window.sessionStorage.getItem(REDIRECT_PENDING_KEY), Date.now());
+  } catch {
+    return false;
+  }
+}
+
+function setPendingRedirect(on: boolean): void {
+  try {
+    if (on) window.sessionStorage.setItem(REDIRECT_PENDING_KEY, String(Date.now()));
+    else window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+  } catch {
+    /* ignore (storage disabled) */
+  }
+}
+
+/** Removes every trace of the signed-in account from this device (best effort, never throws). */
+async function wipeLocalAccountData(): Promise<void> {
+  clearCloudMirror();
+  try {
+    clearForecastCache();
+  } catch {
+    /* ignore */
+  }
+  await resetFirestore();
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
+  const [authReady, setAuthReady] = useState<boolean>(!isFirebaseConfigured);
+  // Returning from signInWithRedirect: keep the splash up until the result is processed, so
+  // the login screen never flashes between Google and the app.
+  const [redirectPending, setRedirectPending] = useState<boolean>(() => isFirebaseConfigured && readPendingRedirect());
+  const [popupOpen, setPopupOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !auth) {
-      setLoading(false);
-      return;
-    }
+    if (!isFirebaseConfigured || !auth) return;
+    let alive = true;
 
-    getRedirectResult(auth).catch((err) => {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in redirect failed.');
-    });
+    // Only returning from signInWithRedirect pays for the resolver (gapi iframe) at startup.
+    if (readPendingRedirect()) {
+      getRedirectResult(auth, browserPopupRedirectResolver)
+        .catch((err: unknown) => {
+          if (alive) setAuthError(authErrorMessage(err));
+        })
+        .finally(() => {
+          setPendingRedirect(false);
+          if (alive) setRedirectPending(false);
+        });
+    }
 
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
-      setLoading(false);
+      setAuthReady(true);
     });
 
-    return () => unsub();
+    // Back-swipe from Google restores this page from the bfcache with stale "signing in" state.
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      setPendingRedirect(false);
+      setRedirectPending(false);
+      setPopupOpen(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+
+    return () => {
+      alive = false;
+      unsub();
+      window.removeEventListener('pageshow', onPageShow);
+    };
   }, []);
 
-  const signInWithGoogle = async () => {
+  // Signed out: pick up a redirect result whose app-side marker was lost (Firebase keeps its own
+  // pending-redirect flag, so this returns immediately when there is none). The resolver itself
+  // is NOT warmed at startup; if Safari blocks the popup because the tap's activation expired
+  // while it initialised, signInWithGoogle falls back to the redirect flow (same-origin, works).
+  const warmedRef = useRef(false);
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth || !authReady || user || redirectPending || warmedRef.current) return;
+    warmedRef.current = true;
+    getRedirectResult(auth, browserPopupRedirectResolver).catch(() => {
+      /* offline / blocked: the tap will retry */
+    });
+  }, [authReady, user, redirectPending]);
+
+  const signInWithGoogle = useCallback(async () => {
     if (!auth || !googleProvider) return;
     setAuthError(null);
+    const redirect = async () => {
+      setPendingRedirect(true);
+      setRedirectPending(true);
+      try {
+        await signInWithRedirect(auth!, googleProvider!, browserPopupRedirectResolver);
+      } catch (err) {
+        setPendingRedirect(false);
+        setRedirectPending(false);
+        setAuthError(authErrorMessage(err));
+      }
+    };
+
+    if (chooseSignInMethod({ standalone: detectStandalone() }) === 'redirect') {
+      await redirect();
+      return;
+    }
+    setPopupOpen(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        await signInWithRedirect(auth, googleProvider);
+      if (POPUP_FALLBACK_CODES.has(errorCode(err))) {
+        await redirect();
         return;
       }
-      if (code !== 'auth/popup-closed-by-user') {
-        setAuthError(err instanceof Error ? err.message : 'Failed to sign in with Google.');
-      }
+      setAuthError(authErrorMessage(err));
+    } finally {
+      setPopupOpen(false);
     }
-  };
+  }, []);
 
-  const signOutUser = async () => {
+  const signOutUser = useCallback(async () => {
     if (!auth) return;
-    await signOut(auth);
-  };
+    setAuthError(null);
+    try {
+      await signOut(auth);
+    } finally {
+      await wipeLocalAccountData();
+    }
+  }, []);
 
   const emailLower = user?.email?.toLowerCase() || '';
   const accessDenied = Boolean(
@@ -105,7 +204,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         displayName: user?.displayName || null,
         photoURL: user?.photoURL || null,
         isAdmin,
-        loading,
+        // A user restored from persistence renders immediately; otherwise wait for a pending
+        // redirect result so the login screen doesn't flash on the way back from Google.
+        loading: !authReady || (!user && redirectPending),
+        signingIn: popupOpen || redirectPending,
         isCloudMode: true,
         accessDenied,
         authError,
@@ -119,6 +221,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         photoURL: null,
         isAdmin: false,
         loading: false,
+        signingIn: false,
         isCloudMode: false,
         accessDenied: false,
         authError: null,

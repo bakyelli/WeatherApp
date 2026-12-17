@@ -18,6 +18,7 @@ import {
   LOCAL_SETTINGS_KEY,
   buildLocationFromGeo,
   deleteLocation,
+  firestoreRetryDelayMs,
   locationIdFor,
   mergeSecrets,
   readLocalLocations,
@@ -51,7 +52,18 @@ class MemoryStorage {
 }
 
 const memory = new MemoryStorage();
-vi.stubGlobal('window', { localStorage: memory });
+const windowListeners = new Map<string, Set<(e: unknown) => void>>();
+vi.stubGlobal('window', {
+  localStorage: memory,
+  addEventListener(type: string, fn: (e: unknown) => void) {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type)!.add(fn);
+  },
+  removeEventListener(type: string, fn: (e: unknown) => void) {
+    windowListeners.get(type)?.delete(fn);
+  },
+});
+const dispatchWindow = (type: string, e: unknown) => windowListeners.get(type)?.forEach((fn) => fn(e));
 
 const izmir: GeoResult = {
   id: 311046,
@@ -212,5 +224,43 @@ describe('local preview persistence', () => {
     await saveSecrets('local-preview', false, { openWeatherApiKey: '' });
     expect(readLocalSecrets()).toEqual({ weatherApiKey: 'def' });
     expect(memory.getItem(LOCAL_SECRETS_KEY)).not.toContain('abc');
+  });
+
+  it('syncs other tabs via the storage event (locations, settings, clear)', () => {
+    const lists: string[][] = [];
+    const units: string[] = [];
+    const unsubL = subscribeLocations('local-preview', (l) => lists.push(l.map((x) => x.name)));
+    const unsubS = subscribeSettings('local-preview', (s) => units.push(s.units.temperature));
+    expect(lists).toEqual([[]]);
+
+    // Another tab writes straight to localStorage; this tab only sees the storage event.
+    memory.setItem(LOCAL_LOCATIONS_KEY, JSON.stringify([buildLocationFromGeo(izmir, 0)]));
+    dispatchWindow('storage', { key: LOCAL_LOCATIONS_KEY, storageArea: memory });
+    expect(lists[lists.length - 1]).toEqual(['Izmir']);
+    const settingsCalls = units.length;
+
+    memory.setItem(LOCAL_SETTINGS_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, units: { ...DEFAULT_SETTINGS.units, temperature: 'F' } }));
+    dispatchWindow('storage', { key: LOCAL_SETTINGS_KEY, storageArea: memory });
+    expect(units[units.length - 1]).toBe('F');
+    expect(lists.length).toBe(2); // unrelated key doesn't re-emit locations
+
+    // Unrelated keys (forecast cache) are ignored; clear() (key null) re-emits everything.
+    dispatchWindow('storage', { key: 'weather_forecast_cache', storageArea: memory });
+    expect(units.length).toBe(settingsCalls + 1);
+    memory.clear();
+    dispatchWindow('storage', { key: null, storageArea: memory });
+    expect(lists[lists.length - 1]).toEqual([]);
+    expect(units[units.length - 1]).toBe('C');
+
+    unsubL();
+    unsubS();
+    dispatchWindow('storage', { key: null, storageArea: memory });
+    expect(lists.length).toBe(3);
+  });
+});
+
+describe('firestoreRetryDelayMs', () => {
+  it('backs off 2 s → 5 s → 15 s and caps at 30 s', () => {
+    expect([0, 1, 2, 3, 10].map(firestoreRetryDelayMs)).toEqual([2000, 5000, 15000, 30000, 30000]);
   });
 });

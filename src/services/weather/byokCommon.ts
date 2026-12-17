@@ -22,17 +22,16 @@ import type {
   WeatherProviderId,
 } from '../../types';
 import { describeWeather } from '../../utils/wmo';
+import { HttpError, parseRetryAfter } from '../http';
 
 export type ByokLocation = ForecastLocation;
 export type ByokOptions = FetchForecastOptions;
 export type ByokAdapter = ProviderAdapter;
 
-export class ProviderHttpError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+export class ProviderHttpError extends HttpError {
+  constructor(status: number, message: string, retryAfterMs: number | null = null) {
+    super(status, message, retryAfterMs);
     this.name = 'ProviderHttpError';
-    this.status = status;
   }
 }
 
@@ -64,7 +63,11 @@ export async function fetchJson<T>(url: string, providerName: string, signal?: A
     if (res.status === 401 || res.status === 403) msg = 'API key rejected (unauthorized)';
     else if (res.status === 429) msg = 'Quota exceeded (HTTP 429)';
     else msg = `HTTP ${res.status}`;
-    throw new ProviderHttpError(res.status, `${providerName}: ${msg}${detail ? ` — ${detail}` : ''}`);
+    throw new ProviderHttpError(
+      res.status,
+      `${providerName}: ${msg}${detail ? ` — ${detail}` : ''}`,
+      parseRetryAfter(res.headers?.get?.('Retry-After')),
+    );
   }
   return (await res.json()) as T;
 }
