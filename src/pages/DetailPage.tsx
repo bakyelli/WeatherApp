@@ -205,9 +205,8 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
   const openToday = useCallback(() => openDay(0), [openDay]);
   const onModeChange = useCallback((m: ForecastMode) => setForecastMode(m), [setForecastMode]);
   const onOpenMap = useCallback(() => {
-    if (preview) return;
     openMap(forecastMode === 'wind' ? 'wind' : 'precipitation', location.id);
-  }, [preview, openMap, forecastMode, location.id]);
+  }, [openMap, forecastMode, location.id]);
 
   // Hero values
   const tU = units.temperature;
@@ -336,7 +335,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
                     <DailyCard forecast={forecast} mode={forecastMode} nowMs={nowMs} units={units} onOpenDay={openDay} />
                   </div>
                   <div className="mt-[10px]">
-                    <MapPreviewCard location={location} forecast={forecast} mode={forecastMode} onOpen={onOpenMap} />
+                    <MapPreviewCard location={location} forecast={forecast} mode={forecastMode} onOpen={preview ? undefined : onOpenMap} />
                   </div>
                   <div className="mt-[10px]">
                     <BentoGrid forecast={forecast} units={units} nowMs={nowMs} countryCode={location.countryCode} />
