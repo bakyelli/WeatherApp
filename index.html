@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#48505B" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Weather" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="description" content="Fast personal weather forecasts with live radar, wind maps, and selectable weather models." />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://api.open-meteo.com" crossorigin />
+    <title>Weather</title>
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          root.style.colorScheme = 'dark';
+          var lastBg = localStorage.getItem('weather_last_theme_color_v1');
+          if (lastBg && /^#[0-9a-fA-F]{6}$/.test(lastBg)) {
+            root.style.backgroundColor = lastBg;
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', lastBg);
+          }
+          var isStandalone =
+            window.navigator.standalone === true ||
+            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+          var isIPad =
+            /iPad/i.test(navigator.userAgent) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          if (isStandalone && isIPad) root.classList.add('ipados-standalone');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#48505B] text-white antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

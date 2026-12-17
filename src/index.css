@@ -1,0 +1,337 @@
+@import "tailwindcss";
+
+/*
+ * Weather — global styles (SPEC §3.2, §3.3, §3.5, §4.1, §4.3).
+ * Always atmospheric / dark chrome. NEVER change `overflow-x: clip` to `hidden` on
+ * html/body/#root: `hidden` breaks `position: sticky` (collapsing headers).
+ */
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Roboto", "Segoe UI",
+    system-ui, sans-serif;
+  --color-slate-canvas: #48505b;
+  --color-slate-canvas-end: #464e58;
+  --color-precip: #54dfff;
+  --color-switch-drop: #00c0e8;
+  --color-warn-yellow: #ffd60a;
+  --color-warn-orange: #ff9f0a;
+  --color-warn-red: #ff453a;
+  --ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-pop: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root {
+  --safe-top-pad: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+  --safe-bottom-pad: max(env(safe-area-inset-bottom, 0px), 12px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  /* Height of the pinned collapsed hero (DetailPage may override per slide). */
+  --collapsed-hero-h: calc(var(--safe-top-pad) + 90px);
+  --list-canvas: linear-gradient(180deg, #48505b 0%, #464e58 100%);
+  color-scheme: dark;
+}
+
+.ipados-standalone {
+  --safe-top-pad: calc(max(env(safe-area-inset-top, 0px), 22px) + 0.25rem);
+}
+
+html,
+body,
+#root {
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: none;
+  touch-action: manipulation;
+}
+
+html {
+  height: 100%;
+  background-color: #48505b;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  font-family: var(--font-sans);
+  color: #fff;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#root {
+  position: relative;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+button {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* iOS Safari zooms inputs below 16px. */
+input,
+textarea,
+select {
+  font-size: max(16px, 1em);
+}
+
+:focus-visible {
+  outline: 2px solid rgba(84, 223, 255, 0.9);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- Liquid Glass (§4.3) */
+/* Base (no backdrop-filter / low-power) uses a denser alpha; @supports upgrades to glass. */
+
+/* Floating chrome: Map/List circles, "..." button, page-dot pill */
+.liquid-glass-pill {
+  background: rgba(44, 50, 62, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.28),
+    inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.1),
+    0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+/* Search pill on City List (slightly deeper for legibility over dark/bright cards) */
+.liquid-glass-search {
+  background: rgba(38, 42, 56, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.26),
+    inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.12),
+    0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+/* Overflow "..." popover menu (IMG_0092) & modal sheets */
+.liquid-glass-menu {
+  background: rgba(56, 62, 70, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
+    0 18px 48px rgba(0, 0, 0, 0.42);
+}
+
+/* Adaptive weather cards (Hourly, 10-Day, Map, Bento tiles). The translucent tint lets the
+   vertical sky gradient bleed through the card (IMG_0093 indigo → rose). */
+.weather-card {
+  background: var(--card-tint-solid, rgba(40, 52, 72, 0.82));
+  border: 0.5px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .liquid-glass-pill {
+    background: rgba(44, 50, 62, 0.56);
+    backdrop-filter: blur(26px) saturate(180%);
+  }
+  .liquid-glass-search {
+    background: rgba(38, 42, 56, 0.72);
+    backdrop-filter: blur(30px) saturate(180%);
+  }
+  .liquid-glass-menu {
+    background: rgba(56, 62, 70, 0.8);
+    backdrop-filter: blur(42px) saturate(190%);
+  }
+  .weather-card {
+    background: var(--card-tint, rgba(40, 52, 72, 0.38));
+    backdrop-filter: blur(28px) saturate(135%);
+  }
+}
+
+.liquid-glass-pill:active,
+.liquid-glass-search:active {
+  filter: brightness(1.12);
+}
+
+/* ---------------------------------------------------------------- Canvases & layout */
+
+.list-canvas {
+  background: var(--list-canvas);
+}
+
+/* Fixed full-bleed sky backdrop: never leaves gaps when the Android URL bar collapses. */
+.full-bleed {
+  position: fixed;
+  inset: 0;
+  height: 100vh;
+  height: 100dvh;
+}
+
+.app-viewport {
+  position: relative;
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  overflow: clip;
+}
+
+/* Per-slide vertical scroll pane (§3.3). */
+.v-scroll {
+  overflow-y: auto;
+  overflow-x: clip;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Horizontal strips (hourly strip etc.) */
+.h-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.h-scroll::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.tabular-nums,
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Text shadows from the typography table (§4.1). */
+.text-shadow-hero {
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.22);
+}
+.text-shadow-soft {
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+}
+.text-shadow-temp {
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
+}
+
+/* Retina hairline divider (inset handled by the caller). */
+.hairline {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.14);
+  transform: scaleY(0.5);
+  transform-origin: bottom;
+}
+
+/* Skeleton shimmer for very-first launch cards. */
+.skeleton {
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.06) 30%,
+    rgba(255, 255, 255, 0.13) 50%,
+    rgba(255, 255, 255, 0.06) 70%
+  );
+  background-size: 300% 100%;
+  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0 0;
+  }
+}
+
+/* ---------------------------------------------------------------- Sheet / toast / menu motion */
+
+.sheet-panel {
+  transition:
+    transform 320ms var(--ease-ios),
+    opacity 220ms ease;
+  will-change: transform;
+}
+.sheet-panel-out {
+  transform: translate3d(0, 100%, 0);
+}
+.sheet-panel-in {
+  transform: translate3d(0, 0, 0);
+}
+@media (min-width: 720px) {
+  .sheet-panel-out {
+    transform: translate3d(0, 24px, 0) scale(0.97);
+    opacity: 0;
+  }
+  .sheet-panel-in {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.toast-in {
+  animation: toast-in 260ms var(--ease-pop) both;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.menu-pop {
+  transform-origin: top right;
+  animation: menu-pop 200ms var(--ease-pop) both;
+}
+@keyframes menu-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.fade-in {
+  animation: fade-in 220ms ease both;
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Pull-to-refresh frosted spinner pill. */
+.ptr-spin {
+  animation: ptr-spin 0.9s linear infinite;
+}
+@keyframes ptr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------------------------------------------------------------- Reduced motion (§3.5) */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 60ms !important;
+    scroll-behavior: auto !important;
+  }
+  .skeleton,
+  .sky-anim,
+  .cloud-drift,
+  .twinkle,
+  .precip-anim {
+    animation: none !important;
+  }
+}
