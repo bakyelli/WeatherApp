@@ -14,6 +14,7 @@ import { DailyCard } from '../components/DailyCard';
 import { BottomToolbar } from '../components/BottomToolbar';
 import { WarningBanner } from '../components/WarningBanner';
 import { MapPreviewCard } from '../components/MapPreviewCard';
+import { FitText } from '../components/FitText';
 import { resolveTimeFormat } from '../utils/time';
 import { clamp01, fadeMaskFor, FADE_SELECTOR, heroVars, stickyExitOpacity } from './detailLayout';
 
@@ -279,7 +280,7 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
 
       {/* ---------------- Collapsing hero (sibling overlay, outside the mask) */}
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 z-30 px-6 text-center"
+        className="pointer-events-none absolute inset-x-0 top-0 z-30 px-4 text-center"
         style={{ paddingTop: `calc(var(--safe-top-pad) + ${(compactHero ? 12 : 24) + topOffset}px)` }}
       >
         <div
@@ -295,9 +296,16 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
               My Location
             </div>
           )}
-          <h1 className={`truncate font-normal leading-[1.08] tracking-normal text-white text-shadow-hero ${compactHero ? 'text-[28px]' : 'text-[36px]'}`}>
-            {location.name}
-          </h1>
+          <div className={`flex items-center justify-center ${compactHero ? 'h-[30px]' : 'h-[39px]'}`}>
+            <FitText
+              as="h1"
+              text={location.name}
+              maxPx={compactHero ? 28 : 36}
+              minPx={compactHero ? 17 : 20}
+              maxLines={1}
+              className="font-normal leading-[1.08] tracking-normal text-white text-shadow-hero"
+            />
+          </div>
           <div className="relative">
             <div
               className={`origin-top leading-[0.92] text-white text-shadow-temp ${

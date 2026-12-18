@@ -11,6 +11,7 @@ import { todayRange } from '../utils/forecastCharts';
 import { precipOutlook } from '../utils/outlook';
 import { cardPrecipHint } from './searchUtils';
 import { HOLD_MOVE_SLOP_PX, LONG_PRESS_MS } from '../pages/listReorder';
+import { FitText } from './FitText';
 
 export { cardPrecipHint };
 
@@ -430,12 +431,16 @@ function CityCardImpl({
             {/* Top row */}
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <div
-                  className="truncate text-[27px] max-[389px]:text-[25px] font-bold leading-[1.1] tracking-[-0.02em]"
+                <FitText
+                  as="div"
+                  text={location.name}
+                  maxPx={27}
+                  narrowMax={{ belowWidth: 250, maxPx: 25 }}
+                  minPx={17}
+                  maxLines={alert ? 1 : 2}
+                  className="font-bold leading-[1.12] tracking-[-0.02em]"
                   style={{ textShadow: TEXT_SHADOW_CITY }}
-                >
-                  {location.name}
-                </div>
+                />
                 <div className="mt-[2px] truncate text-[16.5px] max-[389px]:text-[15px] font-semibold leading-[1.2] tabular-nums text-white/90">
                   {subline}
                 </div>
