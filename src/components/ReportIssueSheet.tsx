@@ -266,17 +266,18 @@ export function ReportIssueSheet() {
         )}
         <Row className="flex flex-wrap gap-2">
           {pwa.updateAvailable ? (
-            <GlassButton variant="primary" onClick={pwa.applyUpdate}>
-              <Sparkles size={16} aria-hidden="true" /> Update now
+            <GlassButton variant="primary" onClick={pwa.applyUpdate} disabled={pwa.updating}>
+              <Sparkles size={16} aria-hidden="true" /> {pwa.updating ? 'Updating…' : 'Update now'}
             </GlassButton>
           ) : (
-            <GlassButton onClick={() => void pwa.checkForUpdate()} disabled={pwa.checking}>
+            <GlassButton onClick={() => void pwa.checkForUpdate()} disabled={pwa.checking || pwa.updating}>
               <RefreshCw size={16} className={pwa.checking ? 'animate-spin' : ''} aria-hidden="true" />
               {pwa.checking ? 'Checking…' : 'Check for update'}
             </GlassButton>
           )}
-          <GlassButton onClick={pwa.forceRefresh}>
-            <RotateCw size={16} aria-hidden="true" /> Force refresh
+          <GlassButton onClick={pwa.forceRefresh} disabled={pwa.updating}>
+            <RotateCw size={16} className={pwa.updating ? 'animate-spin' : ''} aria-hidden="true" />
+            {pwa.updating ? 'Refreshing…' : 'Force refresh'}
           </GlassButton>
           <GlassButton
             onClick={() => {

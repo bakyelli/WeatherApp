@@ -485,10 +485,11 @@ export const CityDetail = memo(function CityDetail({ location, entry, preview = 
                   {pwa.updateAvailable && (
                     <button
                       type="button"
+                      disabled={pwa.updating}
                       onClick={pwa.applyUpdate}
-                      className="rounded-full bg-emerald-500/30 px-2.5 py-0.5 text-[12px] font-medium text-emerald-100 active:bg-emerald-500/45"
+                      className="rounded-full bg-emerald-500/30 px-2.5 py-0.5 text-[12px] font-medium text-emerald-100 active:bg-emerald-500/45 disabled:opacity-70"
                     >
-                      Update available
+                      {pwa.updating ? 'Updating…' : 'Update available'}
                     </button>
                   )}
                 </div>

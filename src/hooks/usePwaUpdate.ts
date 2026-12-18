@@ -34,6 +34,7 @@ export type VersionStatus = 'unknown' | 'latest' | 'outdated';
 
 export interface PwaUpdateState {
   updateAvailable: boolean;
+  updating: boolean;
   checking: boolean;
   checkStatus: string | null;
   appVersion: string;
@@ -67,10 +68,28 @@ async function fetchRemoteVersion(): Promise<VersionManifest | null> {
  * skipWaiting + controllerchange AND waiting SWs), live `/version.json` comparison,
  * and manual "Check for update", "Update now", and "Force refresh" controls.
  */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(undefined), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        window.clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  });
+}
+
 function usePwaUpdateState(): PwaUpdateState {
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const lastCheckMsRef = useRef(0);
+  const updatingRef = useRef(false);
   const [controllerUpdated, setControllerUpdated] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkStatus, setCheckStatus] = useState<string | null>(null);
   const [versionStatus, setVersionStatus] = useState<VersionStatus>('unknown');
@@ -78,7 +97,6 @@ function usePwaUpdateState(): PwaUpdateState {
 
   const {
     needRefresh: [needRefresh],
-    updateServiceWorker,
   } = useRegisterSW({
     immediate: true,
     onRegisteredSW(_swUrl, registration) {
@@ -188,36 +206,99 @@ function usePwaUpdateState(): PwaUpdateState {
 
   /**
    * Hard-refreshes the PWA: unregisters active service workers and clears CacheStorage
-   * precaches (keeping localStorage auth, cities, settings, and weather intact), then
-   * reloads with a cache-busting query param stripped on boot.
+   * precaches (bounded by a strict timeout so an in-flight SW install can never stall the
+   * reload, while keeping localStorage auth, cities, settings, and weather intact), then
+   * navigates with a `_refresh` cache-buster that bypasses Workbox's NavigationRoute.
    */
   const forceRefresh = useCallback(async () => {
+    if (updatingRef.current) return;
+    updatingRef.current = true;
+    setUpdating(true);
     try {
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
-      }
-      if (typeof window !== 'undefined' && 'caches' in window) {
-        const keys = await window.caches.keys();
-        await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
-      }
+      await withTimeout(
+        Promise.all([
+          typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+            ? navigator.serviceWorker
+                .getRegistrations()
+                .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
+                .catch(() => undefined)
+            : Promise.resolve(),
+          typeof window !== 'undefined' && 'caches' in window
+            ? window.caches
+                .keys()
+                .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false))))
+                .catch(() => undefined)
+            : Promise.resolve(),
+        ]),
+        1_200,
+      );
     } catch {
-      // Proceed with reload even if cache/SW cleanup partially fails
+      // Proceed with reload even if cache/SW cleanup fails
     }
     window.location.replace(buildForceRefreshUrl(window.location.href, Date.now()));
   }, []);
 
+  /**
+   * Applies an available update reliably across autoUpdate SWs and `/version.json` mismatches.
+   * Note: `vite-plugin-pwa`'s `updateServiceWorker(true)` is a no-op under `registerType: 'autoUpdate'`,
+   * so we never delegate reload to it.
+   */
   const applyUpdate = useCallback(async () => {
-    if (needRefresh) {
-      await updateServiceWorker(true);
-      return;
+    if (updatingRef.current) return;
+    updatingRef.current = true;
+    setUpdating(true);
+
+    try {
+      let reg = registrationRef.current;
+      if (!reg && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        reg = (await withTimeout(navigator.serviceWorker.getRegistration(), 600)) ?? null;
+        registrationRef.current = reg;
+      }
+
+      // Fast path: the new SW already activated and claimed this client (no worker still installing/waiting).
+      if (controllerUpdated && !reg?.installing && !reg?.waiting) {
+        window.location.reload();
+        return;
+      }
+
+      // Otherwise nudge the SW update and give it a brief window to activate and take control.
+      if (reg && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const sw = navigator.serviceWorker;
+        const activated = new Promise<boolean>((resolve) => {
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            sw.removeEventListener('controllerchange', onControl);
+            resolve(ok);
+          };
+          const onControl = () => finish(true);
+          const timer = window.setTimeout(() => finish(false), 1_500);
+          sw.addEventListener('controllerchange', onControl);
+        });
+
+        if (reg.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        } else {
+          void reg.update().then(() => {
+            reg?.waiting?.postMessage({ type: 'SKIP_WAITING' });
+          }).catch(() => undefined);
+        }
+
+        if (await activated) {
+          window.location.reload();
+          return;
+        }
+      }
+    } catch {
+      // Fall through to hard refresh below
     }
-    if (controllerUpdated) {
-      window.location.reload();
-      return;
-    }
+
+    // Fallback: evict caches/SW with timeout and navigate with `_refresh` (bypassing Workbox).
+    updatingRef.current = false;
     await forceRefresh();
-  }, [needRefresh, controllerUpdated, updateServiceWorker, forceRefresh]);
+  }, [controllerUpdated, forceRefresh]);
 
   const checkForUpdate = useCallback(async () => {
     setChecking(true);
@@ -295,15 +376,12 @@ function usePwaUpdateState(): PwaUpdateState {
   }, [needRefresh, checkRemoteVersion]);
 
   const reloadApp = useCallback(() => {
-    if (needRefresh) {
-      void updateServiceWorker(true);
-      return;
-    }
     window.location.reload();
-  }, [needRefresh, updateServiceWorker]);
+  }, []);
 
   return {
     updateAvailable,
+    updating,
     checking,
     checkStatus,
     appVersion: APP_VERSION,

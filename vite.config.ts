@@ -82,8 +82,8 @@ export default defineConfig({
         navigateFallback: '/index.html',
         // `/__/*` are Firebase Hosting reserved URLs. authDomain is this origin, so the sign-in
         // handler, popup and auth iframe are navigations inside the SW scope — they must reach
-        // the network, never the app shell. robots.txt and version.json likewise.
-        navigateFallbackDenylist: [/^\/__\//, /^\/api\//, /^\/robots\.txt$/, /^\/version\.json$/],
+        // the network, never the app shell. robots.txt, version.json, and force-refresh navigations likewise.
+        navigateFallbackDenylist: [/^\/__\//, /^\/api\//, /^\/robots\.txt$/, /^\/version\.json$/, /[?&]_refresh=/],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
       },
     }),

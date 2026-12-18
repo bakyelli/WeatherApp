@@ -40,6 +40,7 @@ export interface ToastState {
 
 export interface PwaControls {
   updateAvailable: boolean;
+  updating: boolean;
   appVersion: string;
   buildId: string;
   buildLabel: string;
@@ -554,6 +555,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pwa = useMemo<PwaControls>(
     () => ({
       updateAvailable: pwaState.updateAvailable,
+      updating: pwaState.updating,
       appVersion: pwaState.appVersion,
       buildId: pwaState.buildId,
       buildLabel: pwaState.buildLabel,

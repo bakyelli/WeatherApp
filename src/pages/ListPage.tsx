@@ -630,10 +630,11 @@ export function ListPage({ variant }: ListPageProps) {
             {pwa.updateAvailable && !editMode && (
               <button
                 type="button"
+                disabled={pwa.updating}
                 onClick={pwa.applyUpdate}
-                className="flex h-9 items-center rounded-full border border-white/20 bg-emerald-500/85 px-3.5 text-[15px] font-semibold text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] active:scale-95"
+                className="flex h-9 items-center rounded-full border border-white/20 bg-emerald-500/85 px-3.5 text-[15px] font-semibold text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] active:scale-95 disabled:opacity-75"
               >
-                Update
+                {pwa.updating ? 'Updating…' : 'Update'}
               </button>
             )}
             {editMode ? (
