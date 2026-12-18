@@ -7,6 +7,7 @@ import { useBackHandler } from '../utils/backNavigation';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { CityCard } from '../components/CityCard';
 import { findSavedMatch, getSpeechRecognition } from '../components/searchUtils';
+import { computeAutoScrollVelocity, findReorderTarget, moveItemInOrder, type CardRect } from './listReorder';
 
 // Lazy-loaded: only rendered when the user opens the overflow menu or search (~4.6 KB gz saved on initial load).
 const ListMenu = lazy(() => import('../components/ListMenu').then((m) => ({ default: m.ListMenu })));
@@ -31,6 +32,7 @@ const CANVAS_BG = 'linear-gradient(180deg, #48505B 0%, #464E58 100%)';
 
 interface DragState {
   id: string;
+  source: 'touch' | 'pointer';
   pointerId: number;
   startX: number;
   startY: number;
@@ -41,6 +43,15 @@ interface DragState {
   lastY: number;
   initialOrder: string[];
   handleEl: HTMLElement | null;
+  moved: boolean;
+}
+
+function haptic(ms: number): void {
+  try {
+    navigator.vibrate?.(ms);
+  } catch {
+    /* ignore */
+  }
 }
 
 /**
@@ -83,6 +94,9 @@ export function ListPage({ variant }: ListPageProps) {
   const itemEls = useRef(new Map<string, HTMLDivElement>());
   const dragRef = useRef<DragState | null>(null);
   const dragOrderRef = useRef<string[] | null>(null);
+  const flipRectsRef = useRef<Map<string, DOMRect> | null>(null);
+  const autoScrollRafRef = useRef<number>(0);
+  const lastDragEndedAtRef = useRef<number>(0);
   const reorderRef = useRef(reorderLocations);
   reorderRef.current = reorderLocations;
   const hasSpeech = useMemo(() => getSpeechRecognition() != null, []);
@@ -99,7 +113,7 @@ export function ListPage({ variant }: ListPageProps) {
 
   // ---- Pull-to-refresh on the list scroll pane ----
   const ptr = usePullToRefresh({
-    enabled: !editMode && !menuOpen && !search.open && locations.length > 0,
+    enabled: !editMode && !menuOpen && !search.open && !draggingId && locations.length > 0,
     onRefresh: () => refresh(),
     scrollRef,
   });
@@ -118,6 +132,8 @@ export function ListPage({ variant }: ListPageProps) {
   // ---- Display order ----
   const myLocation = locations.find((l) => l.isMyLocation) ?? null;
   const savedApp = useMemo(() => locations.filter((l) => !l.isMyLocation), [locations]);
+  const savedAppRef = useRef(savedApp);
+  savedAppRef.current = savedApp;
   const orderedSaved = useMemo<AppLocation[]>(() => {
     if (!dragOrder) return savedApp;
     const byId = new Map(savedApp.map((l) => [l.id, l]));
@@ -150,6 +166,7 @@ export function ListPage({ variant }: ListPageProps) {
   // ---- Actions ----
   const openCity = useCallback(
     (id: string) => {
+      if (dragRef.current || Date.now() - lastDragEndedAtRef.current < 300) return;
       setActiveLocationId(id);
       if (variant === 'page') setView('detail');
     },
@@ -185,7 +202,7 @@ export function ListPage({ variant }: ListPageProps) {
     }
   };
 
-  // ---- Pointer drag-reorder (edit mode) ----
+  // ---- Tap-and-hold + edit-grip drag-reorder (with FLIP sibling glide & edge auto-scroll) ----
   const applyDragTransform = useCallback(() => {
     const d = dragRef.current;
     if (!d) return;
@@ -194,64 +211,144 @@ export function ListPage({ variant }: ListPageProps) {
     const scrollDelta = (scrollRef.current?.scrollTop ?? 0) - d.startScrollTop;
     const tx = d.lastX - d.startX - (el.offsetLeft - d.startLeft);
     const ty = d.lastY - d.startY + scrollDelta - (el.offsetTop - d.startTop);
-    el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.02)`;
+    el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.03)`;
   }, []);
 
   useLayoutEffect(() => {
     applyDragTransform();
+    const prevRects = flipRectsRef.current;
+    flipRectsRef.current = null;
+    if (!prevRects || prevRects.size === 0) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+    const movedEls: HTMLDivElement[] = [];
+    for (const [id, prev] of prevRects) {
+      const el = itemEls.current.get(id);
+      if (!el) continue;
+      const cur = el.getBoundingClientRect();
+      const dx = prev.left - cur.left;
+      const dy = prev.top - cur.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      movedEls.push(el);
+    }
+    if (movedEls.length === 0) return;
+    // Single forced reflow so the inverted positions paint before transitioning to 0.
+    void scrollRef.current?.offsetHeight;
+    for (const el of movedEls) {
+      el.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = '';
+      window.setTimeout(() => {
+        if (dragRef.current?.id !== el.dataset.reorderId) el.style.transition = '';
+      }, 240);
+    }
   }, [dragOrder, applyDragTransform]);
 
-  // WebKit iOS may ignore preventDefault on pointermove; also block touchmove while dragging.
-  const onDragTouchMove = useCallback((e: TouchEvent) => {
-    if (dragRef.current && e.cancelable) e.preventDefault();
+  const runHitTest = useCallback(() => {
+    const d = dragRef.current;
+    if (!d) return;
+    const order = dragOrderRef.current ?? d.initialOrder;
+    const rects: CardRect[] = [];
+    for (const id of order) {
+      const el = itemEls.current.get(id);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      rects.push({ id, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+    }
+    const targetIdx = findReorderTarget(d.id, d.lastX, d.lastY, order, rects);
+    if (targetIdx === null) return;
+    const next = moveItemInOrder(order, d.id, targetIdx);
+    if (!next) return;
+
+    // Snapshot sibling positions right before React reorders them so useLayoutEffect can FLIP-animate.
+    const snap = new Map<string, DOMRect>();
+    for (const id of order) {
+      if (id === d.id) continue;
+      const el = itemEls.current.get(id);
+      if (el) snap.set(id, el.getBoundingClientRect());
+    }
+    flipRectsRef.current = snap;
+    haptic(8);
+    dragOrderRef.current = next;
+    setDragOrder(next);
   }, []);
 
-  const onDragMove = useCallback(
-    (e: PointerEvent) => {
+  const updateDragPosition = useCallback(
+    (clientX: number, clientY: number) => {
       const d = dragRef.current;
-      if (!d || e.pointerId !== d.pointerId) return;
-      if (e.cancelable) e.preventDefault();
-      d.lastX = e.clientX;
-      d.lastY = e.clientY;
-
-      // Auto-scroll near the edges (before updating transform so the card tracks the finger).
-      const sc = scrollRef.current;
-      if (sc) {
-        const r = sc.getBoundingClientRect();
-        if (e.clientY < r.top + 70) sc.scrollTop -= 10;
-        else if (e.clientY > r.bottom - 110) sc.scrollTop += 10;
+      if (!d) return;
+      if (!d.moved && Math.hypot(clientX - d.startX, clientY - d.startY) > 2) {
+        d.moved = true;
+        const el = itemEls.current.get(d.id);
+        if (el) el.style.transition = 'none';
       }
+      d.lastX = clientX;
+      d.lastY = clientY;
       applyDragTransform();
+      runHitTest();
+    },
+    [applyDragTransform, runHitTest],
+  );
 
-      // Hit-test the other cards; only commit state when the order actually changes.
-      const order = dragOrderRef.current ?? d.initialOrder;
-      for (const id of order) {
-        if (id === d.id) continue;
-        const el = itemEls.current.get(id);
-        if (!el) continue;
-        const r = el.getBoundingClientRect();
-        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-          const next = order.filter((x) => x !== d.id);
-          next.splice(order.indexOf(id), 0, d.id);
-          dragOrderRef.current = next;
-          setDragOrder(next);
+  // WebKit iOS & Android Chrome: prevent native scroll / PTR while dragging (capture phase).
+  const preventTouchScroll = useCallback((e: TouchEvent) => {
+    if (!dragRef.current) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+  }, []);
+
+  const onDragTouchMove = useCallback(
+    (e: TouchEvent) => {
+      const d = dragRef.current;
+      if (!d || d.source !== 'touch') return;
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      let match: Touch | null = null;
+      for (let i = 0; i < e.touches.length; i++) {
+        if (e.touches[i].identifier === d.pointerId) {
+          match = e.touches[i];
           break;
         }
       }
+      if (!match && e.touches.length > 0) match = e.touches[0];
+      if (match) updateDragPosition(match.clientX, match.clientY);
     },
-    [applyDragTransform],
+    [updateDragPosition],
   );
 
-  const onDragEndRef = useRef<(e: PointerEvent) => void>(() => {});
+  const onDragPointerMove = useCallback(
+    (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.source !== 'pointer' || e.pointerId !== d.pointerId) return;
+      if (e.cancelable) e.preventDefault();
+      updateDragPosition(e.clientX, e.clientY);
+    },
+    [updateDragPosition],
+  );
+
+  const onDragPointerEndRef = useRef<(e: PointerEvent) => void>(() => {});
+  const onDragTouchEndRef = useRef<(e: TouchEvent) => void>(() => {});
+
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = 0;
+    }
+  }, []);
 
   const finishDrag = useCallback(
     (commit: boolean) => {
       const d = dragRef.current;
       if (!d) return;
-      window.removeEventListener('pointermove', onDragMove);
-      window.removeEventListener('pointerup', onDragEndRef.current);
-      window.removeEventListener('pointercancel', onDragEndRef.current);
-      window.removeEventListener('touchmove', onDragTouchMove);
+      stopAutoScroll();
+      window.removeEventListener('pointermove', onDragPointerMove);
+      window.removeEventListener('pointerup', onDragPointerEndRef.current);
+      window.removeEventListener('pointercancel', onDragPointerEndRef.current);
+      window.removeEventListener('touchmove', preventTouchScroll, true);
+      window.removeEventListener('touchmove', onDragTouchMove, true);
+      window.removeEventListener('touchend', onDragTouchEndRef.current);
+      window.removeEventListener('touchcancel', onDragTouchEndRef.current);
       try {
         d.handleEl?.releasePointerCapture?.(d.pointerId);
       } catch {
@@ -268,87 +365,191 @@ export function ListPage({ variant }: ListPageProps) {
       const final = dragOrderRef.current;
       dragRef.current = null;
       dragOrderRef.current = null;
+      flipRectsRef.current = null;
+      lastDragEndedAtRef.current = Date.now();
       setDraggingId(null);
       setDragOrder(null);
       if (commit && final && final.join('|') !== d.initialOrder.join('|')) reorderRef.current(final);
     },
-    [onDragMove, onDragTouchMove],
+    [onDragPointerMove, onDragTouchMove, preventTouchScroll, stopAutoScroll],
   );
 
-  const onDragEnd = useCallback(
+  const onDragPointerEnd = useCallback(
     (e: PointerEvent) => {
       const d = dragRef.current;
-      if (!d || e.pointerId !== d.pointerId) return;
+      if (!d || d.source !== 'pointer' || e.pointerId !== d.pointerId) return;
       finishDrag(e.type !== 'pointercancel');
     },
     [finishDrag],
   );
-  onDragEndRef.current = onDragEnd;
+  onDragPointerEndRef.current = onDragPointerEnd;
+
+  const onDragTouchEnd = useCallback(
+    (e: TouchEvent) => {
+      const d = dragRef.current;
+      if (!d || d.source !== 'touch') return;
+      let ended = e.touches.length === 0;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === d.pointerId) {
+          ended = true;
+          break;
+        }
+      }
+      if (ended) finishDrag(e.type !== 'touchcancel');
+    },
+    [finishDrag],
+  );
+  onDragTouchEndRef.current = onDragTouchEnd;
 
   useEffect(() => {
-    if (!editMode && dragRef.current) finishDrag(false);
-  }, [editMode, finishDrag]);
+    if ((menuOpen || search.open) && dragRef.current) finishDrag(false);
+  }, [menuOpen, search.open, finishDrag]);
 
   useEffect(
     () => () => {
-      window.removeEventListener('pointermove', onDragMove);
-      window.removeEventListener('pointerup', onDragEnd);
-      window.removeEventListener('pointercancel', onDragEnd);
-      window.removeEventListener('touchmove', onDragTouchMove);
+      stopAutoScroll();
+      window.removeEventListener('pointermove', onDragPointerMove);
+      window.removeEventListener('pointerup', onDragPointerEndRef.current);
+      window.removeEventListener('pointercancel', onDragPointerEndRef.current);
+      window.removeEventListener('touchmove', preventTouchScroll, true);
+      window.removeEventListener('touchmove', onDragTouchMove, true);
+      window.removeEventListener('touchend', onDragTouchEndRef.current);
+      window.removeEventListener('touchcancel', onDragTouchEndRef.current);
     },
-    [onDragMove, onDragEnd, onDragTouchMove],
+    [onDragPointerMove, onDragTouchMove, preventTouchScroll, stopAutoScroll],
   );
 
-  const startDrag = (id: string, e: ReactPointerEvent<HTMLElement>) => {
-    if (!editMode || dragRef.current) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const el = itemEls.current.get(id);
-    if (!el) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const handleEl = e.currentTarget;
-    try {
-      handleEl.setPointerCapture?.(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-    dragRef.current = {
-      id,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      startLeft: el.offsetLeft,
-      startTop: el.offsetTop,
-      startScrollTop: scrollRef.current?.scrollTop ?? 0,
-      lastX: e.clientX,
-      lastY: e.clientY,
-      initialOrder: savedApp.map((l) => l.id),
-      handleEl,
-    };
-    el.style.transition = 'none';
-    dragOrderRef.current = savedApp.map((l) => l.id);
-    setDraggingId(id);
-    setDragOrder(dragOrderRef.current);
-    window.addEventListener('pointermove', onDragMove, { passive: false });
-    window.addEventListener('pointerup', onDragEnd);
-    window.addEventListener('pointercancel', onDragEnd);
-    window.addEventListener('touchmove', onDragTouchMove, { passive: false });
-  };
+  const beginDrag = useCallback(
+    (
+      id: string,
+      opts: {
+        source: 'touch' | 'pointer';
+        pointerId: number;
+        clientX: number;
+        clientY: number;
+        handleEl: HTMLElement | null;
+      },
+    ) => {
+      const currentSaved = savedAppRef.current;
+      if (dragRef.current || currentSaved.length < 2) return;
+      const el = itemEls.current.get(id);
+      if (!el) return;
+      setSwipeOpenId(null);
+      haptic(15);
+      const initialOrder = currentSaved.map((l) => l.id);
+      dragRef.current = {
+        id,
+        source: opts.source,
+        pointerId: opts.pointerId,
+        startX: opts.clientX,
+        startY: opts.clientY,
+        startLeft: el.offsetLeft,
+        startTop: el.offsetTop,
+        startScrollTop: scrollRef.current?.scrollTop ?? 0,
+        lastX: opts.clientX,
+        lastY: opts.clientY,
+        initialOrder,
+        handleEl: opts.handleEl,
+        moved: false,
+      };
+      // Smooth quick lift animation when picked up; switches to `transition: none` on first move.
+      el.style.transition = 'transform 140ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = 'translate3d(0, 0, 0) scale(1.03)';
+      dragOrderRef.current = initialOrder;
+      setDraggingId(id);
+      setDragOrder(initialOrder);
+
+      if (opts.source === 'touch') {
+        window.addEventListener('touchmove', onDragTouchMove, { passive: false, capture: true });
+        window.addEventListener('touchend', onDragTouchEndRef.current);
+        window.addEventListener('touchcancel', onDragTouchEndRef.current);
+      } else {
+        window.addEventListener('pointermove', onDragPointerMove, { passive: false });
+        window.addEventListener('pointerup', onDragPointerEndRef.current);
+        window.addEventListener('pointercancel', onDragPointerEndRef.current);
+        window.addEventListener('touchmove', preventTouchScroll, { passive: false, capture: true });
+      }
+
+      // Continuous edge auto-scroll while holding a card near the top/bottom of the list.
+      const tickAutoScroll = () => {
+        const d = dragRef.current;
+        if (!d) {
+          autoScrollRafRef.current = 0;
+          return;
+        }
+        const sc = scrollRef.current;
+        if (sc) {
+          const r = sc.getBoundingClientRect();
+          const v = computeAutoScrollVelocity(d.lastY, r.top, r.bottom);
+          if (v !== 0) {
+            const prevTop = sc.scrollTop;
+            sc.scrollTop += v;
+            if (sc.scrollTop !== prevTop) {
+              applyDragTransform();
+              runHitTest();
+            }
+          }
+        }
+        autoScrollRafRef.current = requestAnimationFrame(tickAutoScroll);
+      };
+      autoScrollRafRef.current = requestAnimationFrame(tickAutoScroll);
+    },
+    [applyDragTransform, onDragPointerMove, onDragTouchMove, preventTouchScroll, runHitTest],
+  );
+
+  const startDrag = useCallback(
+    (id: string, e: ReactPointerEvent<HTMLElement>) => {
+      if (!editMode || dragRef.current) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const handleEl = e.currentTarget;
+      try {
+        handleEl.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      beginDrag(id, {
+        source: 'pointer',
+        pointerId: e.pointerId,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        handleEl,
+      });
+    },
+    [editMode, beginDrag],
+  );
+
+  const startLongPressDrag = useCallback(
+    (id: string, info: { source: 'touch' | 'pointer'; id: number; clientX: number; clientY: number }) => {
+      if (menuOpen || search.open) return;
+      beginDrag(id, {
+        source: info.source,
+        pointerId: info.id,
+        clientX: info.clientX,
+        clientY: info.clientY,
+        handleEl: null,
+      });
+    },
+    [menuOpen, search.open, beginDrag],
+  );
 
   // ---- Render helpers ----
+  const canReorderAny = savedApp.length > 1;
   const renderCard = (loc: AppLocation, index: number) => {
-    const reorderable = !loc.isMyLocation;
+    const reorderable = !loc.isMyLocation && canReorderAny;
     const isDragging = draggingId === loc.id;
     return (
       <div
         key={loc.id}
+        data-reorder-id={loc.id}
         ref={(el) => {
           if (el) itemEls.current.set(loc.id, el);
           else itemEls.current.delete(loc.id);
         }}
         className="relative"
         style={{
-          zIndex: isDragging ? 20 : undefined,
+          zIndex: isDragging ? 30 : undefined,
           // Keep scrollIntoView targets clear of the floating search pill.
           scrollMarginBottom: 'calc(var(--safe-bottom-pad) + 80px)',
           scrollMarginTop: 'calc(var(--safe-top-pad) + 8px)',
@@ -373,8 +574,10 @@ export function ListPage({ variant }: ListPageProps) {
           }}
           onMoveUp={reorderable && index > 0 ? () => moveBy(loc.id, -1) : undefined}
           onMoveDown={reorderable && index < savedIds.length - 1 ? () => moveBy(loc.id, 1) : undefined}
-          onDragHandlePointerDown={reorderable ? (e) => startDrag(loc.id, e) : undefined}
+          onDragHandlePointerDown={!loc.isMyLocation ? (e) => startDrag(loc.id, e) : undefined}
+          onLongPressDragStart={reorderable ? (info) => startLongPressDrag(loc.id, info) : undefined}
           dragging={isDragging}
+          dimmed={draggingId !== null && !isDragging}
           showAlerts={settings.notificationsEnabled}
         />
       </div>
@@ -517,7 +720,7 @@ export function ListPage({ variant }: ListPageProps) {
                 />
               </label>
               {savedIds.length > 1 && (
-                <p className="mt-2.5 px-1 text-[13px] text-white/65">Drag ≡ to reorder. Tap the red button to delete.</p>
+                <p className="mt-2.5 px-1 text-[13px] text-white/65">Hold any card or drag ≡ to reorder. Tap the red button to delete.</p>
               )}
             </div>
           )}

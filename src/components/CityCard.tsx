@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react';
 import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import type { AppLocation, ForecastEntry, UnitPreferences } from '../types';
 import { CityCardSky } from './sky/CityCardSky';
@@ -10,6 +10,7 @@ import { toDisplayTemp } from '../utils/units';
 import { todayRange } from '../utils/forecastCharts';
 import { precipOutlook } from '../utils/outlook';
 import { cardPrecipHint } from './searchUtils';
+import { HOLD_MOVE_SLOP_PX, LONG_PRESS_MS } from '../pages/listReorder';
 
 export { cardPrecipHint };
 
@@ -34,8 +35,12 @@ export interface CityCardProps {
   onMoveUp?: () => void;
   onMoveDown?: () => void;
   onDragHandlePointerDown?: (e: ReactPointerEvent<HTMLElement>) => void;
-  /** True while this card is being dragged in edit mode. */
+  /** Long-press anywhere on the card (~300ms) to pick up and drag-reorder. */
+  onLongPressDragStart?: (info: { source: 'touch' | 'pointer'; id: number; clientX: number; clientY: number }) => void;
+  /** True while this card is being dragged. */
   dragging?: boolean;
+  /** True while a different card is being dragged (subtly dims siblings). */
+  dimmed?: boolean;
   /** Settings → Notifications → "Severe weather banners". When false the warning line is hidden. */
   showAlerts?: boolean;
 }
@@ -78,7 +83,9 @@ function CityCardImpl({
   onMoveUp,
   onMoveDown,
   onDragHandlePointerDown,
+  onLongPressDragStart,
   dragging = false,
+  dimmed = false,
   showAlerts = true,
 }: CityCardProps) {
   const forecast = entry?.forecast ?? null;
@@ -120,8 +127,9 @@ function CityCardImpl({
 
   const canSwipe = !location.isMyLocation && !editMode;
   const canDelete = !location.isMyLocation;
+  const canLongPress = !location.isMyLocation && Boolean(onLongPressDragStart);
 
-  // ---- Swipe-left-to-delete (pointer driven, no setState per pixel) ----
+  // ---- Swipe-left-to-delete + tap-and-hold reorder (pointer/touch driven, zero per-pixel state) ----
   const slideRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<{
     id: number;
@@ -131,7 +139,48 @@ function CityCardImpl({
     locked: 'h' | 'v' | null;
     x: number;
   } | null>(null);
+  const holdRef = useRef<{
+    source: 'touch' | 'pointer';
+    id: number;
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    timer: number;
+  } | null>(null);
   const suppressClick = useRef(false);
+  const wasDraggingRef = useRef(false);
+  const longPressStartRef = useRef(onLongPressDragStart);
+  longPressStartRef.current = onLongPressDragStart;
+
+  const cancelHold = () => {
+    const h = holdRef.current;
+    if (!h) return;
+    window.clearTimeout(h.timer);
+    holdRef.current = null;
+  };
+
+  useEffect(() => cancelHold, []);
+
+  useEffect(() => {
+    if (swipeOpen) cancelHold();
+  }, [swipeOpen]);
+
+  // Suppress any synthetic click immediately after dropping a dragged card.
+  useEffect(() => {
+    if (dragging) {
+      wasDraggingRef.current = true;
+      suppressClick.current = true;
+      cancelHold();
+      gesture.current = null;
+    } else if (wasDraggingRef.current) {
+      wasDraggingRef.current = false;
+      const t = window.setTimeout(() => {
+        suppressClick.current = false;
+      }, 300);
+      return () => window.clearTimeout(t);
+    }
+  }, [dragging]);
 
   const applyX = (x: number, animate: boolean) => {
     const el = slideRef.current;
@@ -144,7 +193,61 @@ function CityCardImpl({
     if (!gesture.current) applyX(swipeOpen && canSwipe ? -SWIPE_REVEAL_PX : 0, true);
   }, [swipeOpen, canSwipe]);
 
+  const scheduleHold = (source: 'touch' | 'pointer', id: number, clientX: number, clientY: number) => {
+    if (!canLongPress || swipeOpen || dragging) return;
+    cancelHold();
+    const timer = window.setTimeout(() => {
+      const h = holdRef.current;
+      if (!h || h.source !== source || h.id !== id) return;
+      holdRef.current = null;
+      gesture.current = null;
+      suppressClick.current = true;
+      longPressStartRef.current?.({ source, id, clientX: h.curX, clientY: h.curY });
+    }, LONG_PRESS_MS);
+    holdRef.current = { source, id, startX: clientX, startY: clientY, curX: clientX, curY: clientY, timer };
+  };
+
+  const onTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (!canLongPress || swipeOpen || dragging) return;
+    if (e.touches.length !== 1) {
+      cancelHold();
+      return;
+    }
+    const t = e.touches[0];
+    scheduleHold('touch', t.identifier, t.clientX, t.clientY);
+  };
+
+  const onTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
+    const h = holdRef.current;
+    if (!h || h.source !== 'touch') return;
+    let match: React.Touch | null = null;
+    for (let i = 0; i < e.touches.length; i++) {
+      if (e.touches[i].identifier === h.id) {
+        match = e.touches[i];
+        break;
+      }
+    }
+    if (!match) {
+      cancelHold();
+      return;
+    }
+    if (Math.hypot(match.clientX - h.startX, match.clientY - h.startY) > HOLD_MOVE_SLOP_PX) {
+      cancelHold();
+      return;
+    }
+    h.curX = match.clientX;
+    h.curY = match.clientY;
+  };
+
+  const onTouchEndOrCancel = () => {
+    if (holdRef.current?.source === 'touch') cancelHold();
+  };
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragging) return;
+    if (canLongPress && !swipeOpen && e.pointerType !== 'touch' && e.button === 0) {
+      scheduleHold('pointer', e.pointerId, e.clientX, e.clientY);
+    }
     if (!canSwipe || e.button !== 0) return;
     gesture.current = {
       id: e.pointerId,
@@ -157,6 +260,15 @@ function CityCardImpl({
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const h = holdRef.current;
+    if (h && h.source === 'pointer' && h.id === e.pointerId) {
+      if (Math.hypot(e.clientX - h.startX, e.clientY - h.startY) > HOLD_MOVE_SLOP_PX) {
+        cancelHold();
+      } else {
+        h.curX = e.clientX;
+        h.curY = e.clientY;
+      }
+    }
     const g = gesture.current;
     if (!g || g.id !== e.pointerId) return;
     const dx = e.clientX - g.startX;
@@ -165,6 +277,7 @@ function CityCardImpl({
       // When closed, only lock on a leftward swipe so rightward drags never eat taps/gestures.
       const towardAction = g.base < 0 ? Math.abs(dx) > SWIPE_LOCK_PX : dx < -SWIPE_LOCK_PX;
       if (towardAction && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+        cancelHold();
         g.locked = 'h';
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -188,6 +301,9 @@ function CityCardImpl({
   };
 
   const endGesture = (e: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    if (holdRef.current?.source === 'pointer' && holdRef.current.id === e.pointerId) {
+      cancelHold();
+    }
     const g = gesture.current;
     if (!g || g.id !== e.pointerId) return;
     gesture.current = null;
@@ -202,7 +318,7 @@ function CityCardImpl({
   };
 
   const handleClick = () => {
-    if (suppressClick.current) return;
+    if (suppressClick.current || dragging) return;
     if (editMode) return;
     if (swipeOpen) {
       onSwipeOpenChange(false);
@@ -225,8 +341,8 @@ function CityCardImpl({
 
   return (
     <div
-      className="flex items-center"
-      style={{ opacity: dragging ? 0.96 : 1 }}
+      className="flex items-center transition-opacity duration-150"
+      style={{ opacity: dragging ? 1 : dimmed ? 0.88 : 1 }}
       data-location-id={location.id}
     >
       {/* Edit mode: delete minus-circle slides in from the left */}
@@ -250,9 +366,9 @@ function CityCardImpl({
 
       {/* Swipe container */}
       <div
-        className={`relative min-w-0 flex-1 overflow-hidden rounded-[20px] ${
-          dragging ? 'shadow-[0_18px_40px_rgba(0,0,0,0.45)]' : ''
-        } ${active ? 'ring-2 ring-white/70' : ''}`}
+        className={`relative min-w-0 flex-1 overflow-hidden rounded-[20px] transition-shadow duration-150 ${
+          dragging ? 'shadow-[0_22px_48px_rgba(0,0,0,0.52)] ring-2 ring-white/55' : ''
+        } ${active && !dragging ? 'ring-2 ring-white/70' : ''}`}
         style={{ height: 124 }}
       >
         {/* Revealed trash action (behind the card) */}
@@ -282,14 +398,21 @@ function CityCardImpl({
           aria-current={active ? 'true' : undefined}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEndOrCancel}
+          onTouchCancel={onTouchEndOrCancel}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={(e) => endGesture(e, false)}
           onPointerCancel={(e) => endGesture(e, true)}
+          onContextMenu={(e) => {
+            if (canLongPress) e.preventDefault();
+          }}
           className={`absolute inset-0 select-none overflow-hidden rounded-[20px] outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${
-            editMode ? 'cursor-default' : 'cursor-pointer'
+            dragging ? 'cursor-grabbing' : editMode ? 'cursor-grab' : 'cursor-pointer'
           }`}
-          style={{ touchAction: 'pan-y', background: isSkeleton ? '#3A414C' : theme.top }}
+          style={{ touchAction: dragging ? 'none' : 'pan-y', background: isSkeleton ? '#3A414C' : theme.top }}
         >
           {isSkeleton ? (
             <div className="absolute inset-0 animate-pulse bg-[linear-gradient(110deg,#3A414C_0%,#434B57_45%,#3A414C_90%)]" />
