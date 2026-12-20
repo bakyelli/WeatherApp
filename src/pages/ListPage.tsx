@@ -38,12 +38,30 @@ interface DragState {
   startY: number;
   startLeft: number;
   startTop: number;
+  cardW: number;
+  cardH: number;
   startScrollTop: number;
   lastX: number;
   lastY: number;
   initialOrder: string[];
   handleEl: HTMLElement | null;
   moved: boolean;
+}
+
+/**
+ * Pure static layout rect of `el` relative to `container` (unaffected by CSS `transform`),
+ * so FLIP animations and drag scaling never skew hit-testing or cause swap oscillation.
+ */
+function layoutRectInScroll(el: HTMLElement, container: HTMLElement | null): { left: number; top: number; width: number; height: number } {
+  let left = 0;
+  let top = 0;
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== container) {
+    left += cur.offsetLeft;
+    top += cur.offsetTop;
+    cur = cur.offsetParent as HTMLElement | null;
+  }
+  return { left, top, width: el.offsetWidth, height: el.offsetHeight };
 }
 
 function haptic(ms: number): void {
@@ -95,6 +113,7 @@ export function ListPage({ variant }: ListPageProps) {
   const dragRef = useRef<DragState | null>(null);
   const dragOrderRef = useRef<string[] | null>(null);
   const flipRectsRef = useRef<Map<string, DOMRect> | null>(null);
+  const flipTimersRef = useRef(new WeakMap<HTMLElement, number>());
   const autoScrollRafRef = useRef<number>(0);
   const lastDragEndedAtRef = useRef<number>(0);
   const reorderRef = useRef(reorderLocations);
@@ -202,15 +221,24 @@ export function ListPage({ variant }: ListPageProps) {
     }
   };
 
-  // ---- Tap-and-hold + edit-grip drag-reorder (with FLIP sibling glide & edge auto-scroll) ----
+  // ---- Tap-and-hold + edit-grip drag-reorder (with interruptible FLIP sibling glide & edge auto-scroll) ----
+  const clearFlipTimer = useCallback((el: HTMLElement) => {
+    const prev = flipTimersRef.current.get(el);
+    if (prev !== undefined) {
+      window.clearTimeout(prev);
+      flipTimersRef.current.delete(el);
+    }
+  }, []);
+
   const applyDragTransform = useCallback(() => {
     const d = dragRef.current;
     if (!d) return;
     const el = itemEls.current.get(d.id);
     if (!el) return;
+    const layout = layoutRectInScroll(el, scrollRef.current);
     const scrollDelta = (scrollRef.current?.scrollTop ?? 0) - d.startScrollTop;
-    const tx = d.lastX - d.startX - (el.offsetLeft - d.startLeft);
-    const ty = d.lastY - d.startY + scrollDelta - (el.offsetTop - d.startTop);
+    const tx = d.lastX - d.startX - (layout.left - d.startLeft);
+    const ty = d.lastY - d.startY + scrollDelta - (layout.top - d.startTop);
     el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.03)`;
   }, []);
 
@@ -221,47 +249,68 @@ export function ListPage({ variant }: ListPageProps) {
     if (!prevRects || prevRects.size === 0) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
 
-    const movedEls: HTMLDivElement[] = [];
+    // 1. Reset any in-flight transforms on siblings so `cur` measures their true resting layout slot.
+    const candidates: Array<{ el: HTMLDivElement; prev: DOMRect }> = [];
     for (const [id, prev] of prevRects) {
       const el = itemEls.current.get(id);
       if (!el) continue;
+      clearFlipTimer(el);
+      el.style.transition = 'none';
+      el.style.transform = '';
+      candidates.push({ el, prev });
+    }
+    if (candidates.length === 0) return;
+
+    // 2. Measure true resting rects and invert each moved sibling back to its previous visual spot.
+    const movedEls: HTMLDivElement[] = [];
+    for (const { el, prev } of candidates) {
       const cur = el.getBoundingClientRect();
       const dx = prev.left - cur.left;
       const dy = prev.top - cur.top;
-      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
-      el.style.transition = 'none';
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+        el.style.transition = '';
+        continue;
+      }
       el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
       movedEls.push(el);
     }
     if (movedEls.length === 0) return;
-    // Single forced reflow so the inverted positions paint before transitioning to 0.
+
+    // 3. Force a single reflow so the inverted positions paint before playing the smooth glide to 0.
     void scrollRef.current?.offsetHeight;
     for (const el of movedEls) {
-      el.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transition = 'transform 240ms cubic-bezier(0.2, 0.9, 0.3, 1)';
       el.style.transform = '';
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        flipTimersRef.current.delete(el);
         if (dragRef.current?.id !== el.dataset.reorderId) el.style.transition = '';
-      }, 240);
+      }, 260);
+      flipTimersRef.current.set(el, timer);
     }
-  }, [dragOrder, applyDragTransform]);
+  }, [dragOrder, applyDragTransform, clearFlipTimer]);
 
   const runHitTest = useCallback(() => {
     const d = dragRef.current;
     if (!d) return;
+    const sc = scrollRef.current;
     const order = dragOrderRef.current ?? d.initialOrder;
     const rects: CardRect[] = [];
     for (const id of order) {
       const el = itemEls.current.get(id);
       if (!el) continue;
-      const r = el.getBoundingClientRect();
-      rects.push({ id, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+      // Use static layout slots (unaffected by FLIP transforms) so gliding siblings never oscillate.
+      const lr = layoutRectInScroll(el, sc);
+      rects.push({ id, left: lr.left, right: lr.left + lr.width, top: lr.top, bottom: lr.top + lr.height });
     }
-    const targetIdx = findReorderTarget(d.id, d.lastX, d.lastY, order, rects);
+    const scrollDelta = (sc?.scrollTop ?? 0) - d.startScrollTop;
+    const centerX = d.startLeft + d.cardW / 2 + (d.lastX - d.startX);
+    const centerY = d.startTop + d.cardH / 2 + (d.lastY - d.startY) + scrollDelta;
+    const targetIdx = findReorderTarget(d.id, centerX, centerY, order, rects);
     if (targetIdx === null) return;
     const next = moveItemInOrder(order, d.id, targetIdx);
     if (!next) return;
 
-    // Snapshot sibling positions right before React reorders them so useLayoutEffect can FLIP-animate.
+    // Snapshot siblings' current visual positions on screen so FLIP glides smoothly even mid-transition.
     const snap = new Map<string, DOMRect>();
     for (const id of order) {
       if (id === d.id) continue;
@@ -356,11 +405,14 @@ export function ListPage({ variant }: ListPageProps) {
       }
       const el = itemEls.current.get(d.id);
       if (el) {
+        clearFlipTimer(el);
         el.style.transition = 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)';
         el.style.transform = '';
-        window.setTimeout(() => {
+        const timer = window.setTimeout(() => {
+          flipTimersRef.current.delete(el);
           el.style.transition = '';
         }, 220);
+        flipTimersRef.current.set(el, timer);
       }
       const final = dragOrderRef.current;
       dragRef.current = null;
@@ -371,7 +423,7 @@ export function ListPage({ variant }: ListPageProps) {
       setDragOrder(null);
       if (commit && final && final.join('|') !== d.initialOrder.join('|')) reorderRef.current(final);
     },
-    [onDragPointerMove, onDragTouchMove, preventTouchScroll, stopAutoScroll],
+    [clearFlipTimer, onDragPointerMove, onDragTouchMove, preventTouchScroll, stopAutoScroll],
   );
 
   const onDragPointerEnd = useCallback(
@@ -416,7 +468,7 @@ export function ListPage({ variant }: ListPageProps) {
       window.removeEventListener('touchend', onDragTouchEndRef.current);
       window.removeEventListener('touchcancel', onDragTouchEndRef.current);
     },
-    [onDragPointerMove, onDragTouchMove, preventTouchScroll, stopAutoScroll],
+    [clearFlipTimer, onDragPointerMove, onDragTouchMove, preventTouchScroll, stopAutoScroll],
   );
 
   const beginDrag = useCallback(
@@ -437,14 +489,18 @@ export function ListPage({ variant }: ListPageProps) {
       setSwipeOpenId(null);
       haptic(15);
       const initialOrder = currentSaved.map((l) => l.id);
+      const layout = layoutRectInScroll(el, scrollRef.current);
+      clearFlipTimer(el);
       dragRef.current = {
         id,
         source: opts.source,
         pointerId: opts.pointerId,
         startX: opts.clientX,
         startY: opts.clientY,
-        startLeft: el.offsetLeft,
-        startTop: el.offsetTop,
+        startLeft: layout.left,
+        startTop: layout.top,
+        cardW: layout.width,
+        cardH: layout.height,
         startScrollTop: scrollRef.current?.scrollTop ?? 0,
         lastX: opts.clientX,
         lastY: opts.clientY,
@@ -494,7 +550,7 @@ export function ListPage({ variant }: ListPageProps) {
       };
       autoScrollRafRef.current = requestAnimationFrame(tickAutoScroll);
     },
-    [applyDragTransform, onDragPointerMove, onDragTouchMove, preventTouchScroll, runHitTest],
+    [applyDragTransform, clearFlipTimer, onDragPointerMove, onDragTouchMove, preventTouchScroll, runHitTest],
   );
 
   const startDrag = useCallback(
@@ -550,6 +606,7 @@ export function ListPage({ variant }: ListPageProps) {
         className="relative"
         style={{
           zIndex: isDragging ? 30 : undefined,
+          willChange: draggingId !== null ? 'transform' : undefined,
           // Keep scrollIntoView targets clear of the floating search pill.
           scrollMarginBottom: 'calc(var(--safe-bottom-pad) + 80px)',
           scrollMarginTop: 'calc(var(--safe-top-pad) + 8px)',

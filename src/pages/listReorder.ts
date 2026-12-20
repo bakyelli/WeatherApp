@@ -1,5 +1,7 @@
 /**
  * Pure geometry and state helpers for long-press / drag-to-reorder in ListPage.
+ * Hit-testing operates strictly on static layout slot rects (unaffected by CSS transforms),
+ * preventing mid-transition FLIP animations from causing swap oscillation/wobble.
  * Unit-tested in listReorder.test.ts.
  */
 
@@ -15,14 +17,14 @@ export interface CardRect {
 }
 
 /**
- * Given the dragged card id, current pointer coordinates, current order, and bounding rects
- * of all reorderable cards, returns the target index to move `draggedId` to (or null if the
- * order should stay unchanged).
+ * Given the dragged card id, the dragged card's current visual center `(centerX, centerY)`
+ * in scroll-content coordinates, the current order, and the **static layout slot rects** of
+ * all reorderable cards, returns the target index to move `draggedId` to (or null if unchanged).
  */
 export function findReorderTarget(
   draggedId: string,
-  pointerX: number,
-  pointerY: number,
+  centerX: number,
+  centerY: number,
   order: readonly string[],
   rects: readonly CardRect[],
 ): number | null {
@@ -46,10 +48,10 @@ export function findReorderTarget(
   const isSingleColumn = maxLeft - minLeft < 40;
 
   // Clamped extremes: dragging past the top or bottom of the list jumps cleanly to first/last.
-  if (pointerY < minTop) {
+  if (centerY < minTop) {
     return currentIndex === 0 ? null : 0;
   }
-  if (pointerY > maxBottom) {
+  if (centerY > maxBottom) {
     return currentIndex === order.length - 1 ? null : order.length - 1;
   }
 
@@ -62,14 +64,14 @@ export function findReorderTarget(
       const h = r.bottom - r.top;
       if (h <= 0) continue;
 
+      // 10% inset creates a ~37px symmetric deadband across adjacent slots so a swap never oscillates.
+      const inset = h * 0.1;
       if (i < currentIndex) {
-        // Moving upward: swap once pointer crosses into the upper 60% of the sibling card.
-        if (pointerY >= r.top - 16 && pointerY <= r.top + h * 0.6) {
+        if (centerY >= r.top && centerY <= r.bottom - inset) {
           return i;
         }
       } else {
-        // Moving downward: swap once pointer crosses into the lower 60% of the sibling card.
-        if (pointerY >= r.top + h * 0.4 && pointerY <= r.bottom + 16) {
+        if (centerY >= r.top + inset && centerY <= r.bottom) {
           return i;
         }
       }
@@ -77,14 +79,20 @@ export function findReorderTarget(
     return null;
   }
 
-  // Multi-column grid (tablet / iPad): 2D hit-test with slight vertical inset to avoid edge jitter.
+  // Multi-column grid (tablet / iPad): 2D hit-test with 10% inset on both axes to avoid edge jitter.
   for (let i = 0; i < order.length; i++) {
     const id = order[i];
     if (id === draggedId) continue;
     const r = byId.get(id);
     if (!r) continue;
+    const insetX = (r.right - r.left) * 0.1;
     const insetY = (r.bottom - r.top) * 0.1;
-    if (pointerX >= r.left && pointerX <= r.right && pointerY >= r.top + insetY && pointerY <= r.bottom - insetY) {
+    if (
+      centerX >= r.left + insetX &&
+      centerX <= r.right - insetX &&
+      centerY >= r.top + insetY &&
+      centerY <= r.bottom - insetY
+    ) {
       return i;
     }
   }

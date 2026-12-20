@@ -15,16 +15,26 @@ describe('findReorderTarget (single column)', () => {
   const order = ['a', 'b', 'c', 'd'];
   const rects = singleColRects(order); // a:100..224, b:236..360, c:372..496, d:508..632
 
-  it('swaps downward once pointer crosses past 40% of the next card, ignoring horizontal drift', () => {
-    // Dragging 'a' downward onto 'b' (236..360, 40% = 285.6), even with x outside card bounds
-    expect(findReorderTarget('a', 5, 270, order, rects)).toBeNull();
-    expect(findReorderTarget('a', 5, 300, order, rects)).toBe(1);
+  it('swaps downward once card center crosses 10% into the next static slot, ignoring horizontal drift', () => {
+    // Dragging 'a' downward onto 'b' (236..360, 10% inset = 248.4)
+    expect(findReorderTarget('a', 5, 240, order, rects)).toBeNull();
+    expect(findReorderTarget('a', 5, 255, order, rects)).toBe(1);
   });
 
-  it('swaps upward once pointer crosses into the upper 60% of the previous card', () => {
-    // Dragging 'c' upward onto 'b' (236..360, 60% = 310.4)
-    expect(findReorderTarget('c', 180, 330, order, rects)).toBeNull();
-    expect(findReorderTarget('c', 180, 300, order, rects)).toBe(1);
+  it('swaps upward once card center crosses 10% into the previous static slot', () => {
+    // Dragging 'c' upward onto 'b' (236..360, bottom - 10% = 347.6)
+    expect(findReorderTarget('c', 180, 355, order, rects)).toBeNull();
+    expect(findReorderTarget('c', 180, 340, order, rects)).toBe(1);
+  });
+
+  it('never oscillates back at the same coordinate immediately after swapping', () => {
+    // Drag 'b' upward to centerY=205 (inside 'a' 100..224 with 10% inset -> swaps to index 0)
+    const target = findReorderTarget('b', 180, 205, order, rects);
+    expect(target).toBe(0);
+    const swappedOrder = moveItemInOrder(order, 'b', target!)!;
+    const swappedRects = singleColRects(swappedOrder);
+    // At the exact same centerY=205, 'b' is now in slot 0 and 'a' is in slot 1 (236..360): must NOT swap back!
+    expect(findReorderTarget('b', 180, 205, swappedOrder, swappedRects)).toBeNull();
   });
 
   it('jumps to first/last when dragged past the list extremes', () => {
